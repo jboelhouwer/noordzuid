@@ -1,0 +1,836 @@
+// Noord–Zuid Indoor: fiets de route van de Noordkaap naar het Drielandenpunt op je trainer.
+
+import { Route } from './route.js';
+import { speedStep, physParams } from './physics.js';
+import { Trainer, HeartRateMonitor, bluetoothAvailable } from './ble.js';
+import { parseWorkoutFile, intervalsPlanned, intervalsWorkout } from './workout.js';
+import { buildFit } from './fit.js';
+import { ModernMap, OldMap, OLD_YEARS, yearLabel } from './maps.js';
+import { Profile } from './profile.js';
+import * as store from './storage.js';
+
+const $ = id => document.getElementById(id);
+const nf0 = new Intl.NumberFormat('nl-NL', { maximumFractionDigits: 0 });
+const nf1 = new Intl.NumberFormat('nl-NL', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const nf2 = new Intl.NumberFormat('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+const fmtDate = ts => new Date(ts).toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short' });
+
+const gradeColor = g =>
+  g < -1 ? '#5aa7ff' : g < 2 ? '#3fbf6f' : g < 4 ? '#d7c93a' : g < 6 ? '#f39a2b' : g < 8 ? '#e8542f' : '#b5179e';
+
+let settings = store.getSettings();
+let route, modern, old, profile;
+const trainer = new Trainer();
+const hrm = new HeartRateMonitor();
+
+const S = {
+  dist: 0, v: 0, heading: 0, grade: 0,
+  riding: false, paused: false, ride: null,
+  P: 0, cad: 0, hr: 0,
+  tr: { power: 0, powerTs: -1e9, cad: 0, cadTs: -1e9 },
+  hrVal: 0, hrTs: -1e9,
+  demo: false, demoPower: 150, demoHr: 95,
+  workout: null, wT: 0, workoutDone: false, intensity: 1,
+  sentErg: null, sentGrade: null, sentGradeAt: 0, lastCtrl: 0,
+  lastTickAt: performance.now(), lastSave: 0,
+  passed: new Set(), lastFifty: 0, climbWarned: false,
+  view: 'nav', mapDirty: true,
+};
+
+init().catch(err => {
+  console.error(err);
+  document.body.insertAdjacentHTML('beforeend',
+    `<div class="warn" style="position:fixed;inset:auto 16px 16px 16px;z-index:300">Starten mislukt: ${esc(err.message)}</div>`);
+});
+
+async function init() {
+  const data = await fetch('data/route.json').then(r => r.json());
+  route = new Route(data);
+  S.dist = route.clamp(store.getProgress().dist || 0);
+  resetMilestones();
+  S.heading = route.heading(S.dist);
+  modern = new ModernMap($('map-modern'), route, route.at(S.dist));
+  profile = new Profile($('profile'), route);
+  setupUI();
+  setView(settings.view || 'nav');
+  checkUnfinishedRide();
+  setInterval(tick, 100);
+  setInterval(updateStats, 250);
+  requestAnimationFrame(frame);
+  window.NZ = { S, route, modern, trainer, hrm, get old() { return old; } }; // handig bij foutzoeken
+  window.addEventListener('resize', () => { modern.resize(); old && old.resize(); S.mapDirty = true; });
+}
+
+function resetMilestones() {
+  S.passed = new Set(route.waypoints.filter(w => w.dist <= S.dist + 1).map(w => w.name));
+  S.lastFifty = Math.floor(S.dist / 50000);
+  S.climbWarned = S.dist > route.total - 3100;
+}
+
+// ---------------- weergave ----------------
+
+function setView(v) {
+  S.view = v;
+  settings.view = v;
+  store.setSettings(settings);
+  document.querySelectorAll('#view-seg button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+  const isOld = v === 'old';
+  $('map-old').classList.toggle('hidden', !isOld);
+  $('map-modern').classList.toggle('hidden', isOld);
+  $('year-box').classList.toggle('hidden', !isOld);
+  if (isOld) {
+    if (!old) old = new OldMap($('map-old'), route, route.at(S.dist), settings.oldYear);
+    else old.resize();
+  } else {
+    modern.setMode(v);
+    modern.resize();
+  }
+  S.mapDirty = true;
+}
+
+let lastFrame = 0, lastDrawnD = -1, lastDrawnH = -1;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const minGap = S.view === 'old' ? 90 : 33;
+  if (now - lastFrame < minGap) return;
+  lastFrame = now;
+  let d = S.dist;
+  if (S.riding && !S.paused) d = route.clamp(S.dist + S.v * Math.min(0.2, (now - S.lastTickAt) / 1000));
+  const target = route.heading(d);
+  let diff = ((target - S.heading + 540) % 360) - 180;
+  S.heading = (S.heading + diff * 0.08 + 360) % 360;
+  if (!S.mapDirty && Math.abs(d - lastDrawnD) < 0.02 && Math.abs(diff) < 0.05) return;
+  S.mapDirty = false;
+  lastDrawnD = d; lastDrawnH = S.heading;
+  const pos = route.at(d);
+  if (S.view === 'old') old && old.update(pos, S.heading, d);
+  else modern.update(pos, S.heading, d);
+}
+
+// ---------------- simulatie ----------------
+
+function readInputs(now) {
+  if (S.demo && !trainer.connected) {
+    // simulatie zonder trainer
+    const tgt = workoutTarget();
+    const base = tgt != null ? tgt : S.demoPower;
+    const active = S.riding && !S.paused;
+    S.P = active ? Math.max(0, Math.round(base + (Math.random() - 0.5) * 8)) : 0;
+    S.cad = S.P > 0 ? 86 + Math.round(Math.random() * 5) : 0;
+  } else {
+    S.P = now - S.tr.powerTs < 3000 ? Math.max(0, S.tr.power) : 0;
+    S.cad = now - S.tr.cadTs < 3000 ? S.tr.cad : 0;
+  }
+  if (now - S.hrTs < 5000) {
+    S.hr = S.hrVal;
+  } else if (S.demo) {
+    S.demoHr += (95 + S.P * 0.32 - S.demoHr) * 0.004;
+    S.hr = Math.round(S.demoHr);
+  } else {
+    S.hr = 0;
+  }
+}
+
+function tick() {
+  const now = performance.now();
+  let dt = (now - S.lastTickAt) / 1000;
+  S.lastTickAt = now;
+  if (dt > 5) dt = 5;
+  if (dt < 0) dt = 0;
+  readInputs(now);
+
+  if (S.riding && !S.paused) {
+    const pp = physParams(settings);
+    let rem = dt;
+    while (rem > 1e-6) {
+      const h = Math.min(0.1, rem);
+      rem -= h;
+      S.v = speedStep(S.v, S.P, route.grade(S.dist), h, pp);
+      const e0 = route.eleAt(S.dist);
+      S.dist = route.clamp(S.dist + S.v * h);
+      const e1 = route.eleAt(S.dist);
+      if (e1 > e0) S.ride.ascent += e1 - e0;
+      if (S.v > 0.3 || S.P > 0) {
+        S.ride.active += h;
+        if (S.workout && !S.workoutDone) S.wT += h;
+      }
+    }
+    if (S.workout && !S.workoutDone && S.wT >= S.workout.duration) {
+      S.workoutDone = true;
+      toast('💪 Workout klaar! Je fietst vrij verder over de route.');
+    }
+    recordSample();
+    checkMilestones();
+    if (S.dist >= route.total - 0.5) finishRoute();
+  }
+  S.grade = route.grade(S.dist);
+  controlTrainer(now);
+  if (S.riding && now - S.lastSave > 30000) persist();
+}
+
+function recordSample() {
+  const sec = Math.floor(Date.now() / 1000);
+  if (sec === S.ride.lastSec) return;
+  if (!(S.v > 0.3 || S.P > 0)) return;
+  S.ride.lastSec = sec;
+  const p = route.at(S.dist);
+  S.ride.samples.push([
+    sec, +p.lat.toFixed(6), +p.lon.toFixed(6), +p.ele.toFixed(1),
+    +(S.dist - S.ride.startDist).toFixed(1), +S.v.toFixed(2), Math.round(S.P), S.hr || 0, Math.round(S.cad) || 0,
+  ]);
+}
+
+function workoutTarget() {
+  if (!S.workout || S.workoutDone || !S.riding) return null;
+  const a = S.workout.at(S.wT);
+  if (!a || a.free) return null;
+  return Math.round(a.watts(settings.ftp) * S.intensity);
+}
+
+function controlTrainer(now) {
+  if (!trainer.connected || now - S.lastCtrl < 1000) return;
+  S.lastCtrl = now;
+  const tgt = workoutTarget();
+  if (tgt != null) {
+    if (S.sentErg == null || Math.abs(tgt - S.sentErg) >= 1) {
+      trainer.setErg(tgt);
+      S.sentErg = tgt;
+      S.sentGrade = null;
+    }
+  } else {
+    const g = Math.round(route.grade(S.dist + 5) * (settings.difficulty / 100) * 10) / 10;
+    if (S.sentGrade == null || Math.abs(g - S.sentGrade) >= 0.1 || now - S.sentGradeAt > 15000) {
+      trainer.setGrade(g);
+      S.sentGrade = g;
+      S.sentGradeAt = now;
+      S.sentErg = null;
+    }
+  }
+}
+
+function checkMilestones() {
+  for (const wp of route.waypoints) {
+    if (wp.dist > 0 && wp.dist < route.total - 1 && !S.passed.has(wp.name) && S.dist >= wp.dist) {
+      S.passed.add(wp.name);
+      toast(`🎉 ${wp.name} bereikt!`, 6000);
+    }
+  }
+  const k = Math.floor(S.dist / 50000);
+  if (k > S.lastFifty) {
+    S.lastFifty = k;
+    toast(`${k * 50} km gefietst! Nog ${nf0.format((route.total - S.dist) / 1000)} km naar het Drielandenpunt`, 6000);
+  }
+  if (!S.climbWarned && S.dist > route.total - 3100) {
+    S.climbWarned = true;
+    toast('⛰️ De slotklim begint: nog 3 km en 130 hoogtemeters naar het Drielandenpunt!', 7000);
+  }
+}
+
+// ---------------- rit ----------------
+
+function canRide() {
+  return trainer.connected || S.demo;
+}
+
+function startRide() {
+  if (!canRide()) {
+    toast('Verbind eerst je trainer, of zet de simulatie aan in het menu');
+    openSheet();
+    return;
+  }
+  if (S.dist >= route.total - 1) {
+    toast('Je hebt de route al uitgereden! Zet je positie terug in het menu.');
+    return;
+  }
+  S.ride = {
+    id: Date.now(), startTs: Date.now(), startDist: S.dist, endDist: S.dist,
+    active: 0, ascent: 0, samples: [], lastSec: 0,
+  };
+  S.riding = true;
+  S.paused = false;
+  S.v = 0;
+  S.wT = 0;
+  S.workoutDone = false;
+  S.sentErg = S.sentGrade = null;
+  S.lastTickAt = performance.now();
+  resetMilestones();
+  requestWakeLock();
+  updateControls();
+  persist();
+  toast(S.workout ? `Workout "${S.workout.name}" gestart` : 'Goede rit! 🚴');
+}
+
+function togglePause() {
+  S.paused = !S.paused;
+  if (S.paused) S.v = 0;
+  S.lastTickAt = performance.now();
+  updateControls();
+  persist();
+}
+
+function stopRide() {
+  showModal('Rit stoppen?', '<p class="muted">Je voortgang op de route blijft bewaard. Volgende keer ga je verder waar je nu bent.</p>', [
+    { label: 'Doorfietsen', onClick: closeModal },
+    { label: 'Stoppen en opslaan', cls: 'danger', onClick: () => { closeModal(); endRide(false); } },
+  ]);
+}
+
+function finishRoute() {
+  S.dist = route.total;
+  endRide(true);
+}
+
+function summarize(r) {
+  const smp = r.samples;
+  const n = smp.length || 1;
+  const sumP = smp.reduce((a, s) => a + s[6], 0);
+  const hrs = smp.filter(s => s[7] > 0);
+  return {
+    id: r.id,
+    date: r.startTs,
+    startDist: r.startDist,
+    endDist: r.endDist,
+    distance: r.endDist - r.startDist,
+    time: r.active,
+    ascent: r.ascent,
+    avgP: sumP / n,
+    avgHr: hrs.length ? hrs.reduce((a, s) => a + s[7], 0) / hrs.length : 0,
+    workout: r.workout || null,
+  };
+}
+
+function endRide(finished) {
+  const r = S.ride;
+  if (!r) return;
+  r.endDist = S.dist;
+  r.workout = S.workout ? S.workout.name : null;
+  S.riding = false;
+  S.paused = false;
+  S.ride = null;
+  S.v = 0;
+  releaseWakeLock();
+  store.setProgress(S.dist);
+  updateControls();
+  if (r.samples.length < 10) {
+    store.setCurrentRide(null);
+    showModal('Rit gestopt', '<p class="muted">Deze rit was te kort om op te slaan.</p>', [{ label: 'Oké', cls: 'primary', onClick: closeModal }]);
+    return;
+  }
+  const ride = { ...summarize(r), samples: r.samples };
+  store.addRide(ride);
+  renderRides();
+  showSummary(ride, finished);
+}
+
+function persist() {
+  S.lastSave = performance.now();
+  store.setProgress(S.dist);
+  if (S.ride) {
+    S.ride.endDist = S.dist;
+    S.ride.paused = S.paused;
+    store.setCurrentRide(S.ride);
+  }
+}
+
+function checkUnfinishedRide() {
+  const cur = store.getCurrentRide();
+  if (!cur || !cur.samples || !cur.samples.length) { store.setCurrentRide(null); return; }
+  const km = (cur.endDist - cur.startDist) / 1000;
+  showModal('Onafgemaakte rit gevonden',
+    `<p class="muted">Je rit van ${fmtDate(cur.startTs)} (${nf1.format(km)} km, ${fmtTime(cur.active)}) is niet afgesloten. Wil je verder fietsen of de rit opslaan?</p>`,
+    [
+      { label: 'Opslaan en afsluiten', onClick: () => { closeModal(); S.ride = cur; S.dist = cur.endDist; S.riding = true; endRide(false); } },
+      {
+        label: 'Verder fietsen', cls: 'primary', onClick: () => {
+          closeModal();
+          S.ride = cur; S.dist = cur.endDist; S.riding = true; S.paused = true;
+          resetMilestones();
+          updateControls();
+          S.mapDirty = true;
+          toast('Druk op Hervat als je trainer verbonden is');
+        },
+      },
+    ]);
+}
+
+function showSummary(ride, finished) {
+  const title = finished ? '🏁 Je bent bij het Drielandenpunt!' : 'Rit opgeslagen';
+  const togo = (route.total - ride.endDist) / 1000;
+  const body = `
+    ${finished ? '<p>Gefeliciteerd! Je hebt Nederland van noord naar zuid doorkruist. 🇳🇱</p>' : ''}
+    <div class="summary">
+      <div><small>Afstand</small><b>${nf2.format(ride.distance / 1000)} km</b></div>
+      <div><small>Tijd</small><b>${fmtTime(ride.time)}</b></div>
+      <div><small>Gem. vermogen</small><b>${nf0.format(ride.avgP)} W</b></div>
+      <div><small>Gem. hartslag</small><b>${ride.avgHr ? nf0.format(ride.avgHr) + ' bpm' : '–'}</b></div>
+      <div><small>Hoogtemeters</small><b>${nf0.format(ride.ascent)} m</b></div>
+      <div><small>Nog te gaan</small><b>${nf1.format(togo)} km</b></div>
+    </div>
+    <p class="muted small">Download het FIT-bestand en upload het op strava.com via Uploaden → Bestand. De rit verschijnt daar als virtuele rit met je route op de kaart.</p>`;
+  const actions = [{ label: 'Sluiten', onClick: closeModal }];
+  if (settings.intervalsKey) actions.unshift({ label: 'Naar Intervals.icu', onClick: () => uploadIntervals(ride) });
+  actions.push({ label: 'FIT downloaden', cls: 'primary', onClick: () => downloadFit(ride) });
+  showModal(title, body, actions);
+}
+
+function rideFitBytes(ride) {
+  const samples = ride.samples.map(s => ({ t: s[0], lat: s[1], lon: s[2], ele: s[3], d: s[4], v: s[5], p: s[6], hr: s[7], cad: s[8] }));
+  return buildFit(samples);
+}
+
+function rideFileName(ride) {
+  const d = new Date(ride.date);
+  const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return `NoordZuid_${ds}_km${Math.round(ride.startDist / 1000)}-${Math.round(ride.endDist / 1000)}.fit`;
+}
+
+function rideName(ride) {
+  return `Noord–Zuid indoor: km ${nf1.format(ride.startDist / 1000)} → ${nf1.format(ride.endDist / 1000)}`;
+}
+
+function downloadFit(ride) {
+  try {
+    const bytes = rideFitBytes(ride);
+    const blob = new Blob([bytes], { type: 'application/octet-stream' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = rideFileName(ride);
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  } catch (e) {
+    toast('FIT maken mislukt: ' + e.message);
+  }
+}
+
+async function uploadIntervals(ride) {
+  try {
+    const bytes = rideFitBytes(ride);
+    const fd = new FormData();
+    fd.append('file', new Blob([bytes], { type: 'application/octet-stream' }), rideFileName(ride));
+    const id = encodeURIComponent(settings.intervalsAthlete || '0');
+    const res = await fetch(`https://intervals.icu/api/v1/athlete/${id}/activities?name=${encodeURIComponent(rideName(ride))}`, {
+      method: 'POST',
+      headers: { Authorization: 'Basic ' + btoa('API_KEY:' + settings.intervalsKey.trim()) },
+      body: fd,
+    });
+    if (!res.ok) throw new Error('fout ' + res.status);
+    toast('✅ Rit staat in Intervals.icu');
+  } catch (e) {
+    toast('Uploaden naar Intervals.icu mislukt: ' + e.message);
+  }
+}
+
+// ---------------- wake lock ----------------
+
+let wakeLock = null;
+async function requestWakeLock() {
+  try {
+    if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
+  } catch (e) { console.warn('Wake lock niet gelukt', e); }
+}
+function releaseWakeLock() {
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { if (S.riding) requestWakeLock(); }
+  else if (route) persist();
+});
+window.addEventListener('pagehide', () => route && persist());
+
+// ---------------- scherm bijwerken ----------------
+
+let statCount = 0;
+function updateStats() {
+  if (!route) return;
+  statCount++;
+  const r = S.ride;
+  const hasCad = trainer.connected || S.demo;
+  $('s-power').textContent = nf0.format(S.P);
+  $('s-speed').textContent = nf1.format(S.v * 3.6);
+  $('s-hr').textContent = S.hr > 0 ? S.hr : '–';
+  $('s-cad').textContent = hasCad ? nf0.format(S.cad) : '–';
+  $('s-time').textContent = fmtTime(r ? r.active : 0);
+  $('s-dist').textContent = nf2.format(r ? (S.dist - r.startDist) / 1000 : 0);
+  $('s-asc').textContent = nf0.format(r ? r.ascent : 0);
+  $('s-togo').textContent = nf1.format((route.total - S.dist) / 1000);
+
+  const g = S.grade;
+  const badge = $('grade-badge');
+  badge.textContent = `${g > 0.05 ? '↗ ' : g < -0.05 ? '↘ ' : ''}${nf1.format(g)}%`;
+  badge.style.borderLeftColor = gradeColor(g);
+  const next = route.waypoints.find(w => w.dist > S.dist + 1);
+  $('next-wp').textContent = next ? `${next.name} over ${nf1.format((next.dist - S.dist) / 1000)} km` : '';
+
+  updateWorkoutUI();
+  if (statCount % 2 === 0) profile.draw(S.dist);
+}
+
+function updateControls() {
+  $('btn-start').hidden = S.riding;
+  $('btn-pause').hidden = !S.riding;
+  $('btn-stop').hidden = !S.riding;
+  $('btn-pause').textContent = S.paused ? 'Hervat' : 'Pauze';
+  $('btn-pause').classList.toggle('primary', S.paused);
+  $('btn-start').textContent = S.dist > 1 ? `Verder vanaf km ${nf1.format(S.dist / 1000)}` : 'Start rit';
+  $('demo-box').classList.toggle('hidden', !S.demo);
+}
+
+const zoneColor = f => (f < 0.56 ? '#6b7a8f' : f < 0.76 ? '#2f6fed' : f < 0.91 ? '#3fbf6f' : f < 1.06 ? '#e6c229' : f < 1.21 ? '#f39a2b' : '#e5484d');
+
+function updateWorkoutUI() {
+  const box = $('workout-box');
+  if (!S.workout) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  const w = S.workout, ftp = settings.ftp;
+  $('wo-name').textContent = w.name;
+  $('wo-intensity').textContent = `${Math.round(S.intensity * 100)}%`;
+  if (S.workoutDone) {
+    box.classList.add('free');
+    $('wo-target').textContent = 'Klaar ✓';
+    $('wo-remain').textContent = fmtTime(w.duration);
+    $('wo-next').textContent = 'Vrij rijden over de route';
+  } else {
+    const a = w.at(S.wT);
+    box.classList.toggle('free', a.free);
+    $('wo-target').textContent = a.free ? 'Vrij' : nf0.format(a.watts(ftp) * S.intensity);
+    $('wo-remain').textContent = fmtTime(a.remaining);
+    const nx = a.next;
+    $('wo-next').textContent = !S.riding ? 'Start de rit om te beginnen'
+      : nx ? `Hierna: ${nx.free ? 'vrij' : nf0.format(w.segWatts(nx, ftp) * S.intensity) + ' W'} · ${fmtTime(nx.dur)}`
+        : 'Laatste blok';
+  }
+  drawWorkoutChart();
+}
+
+function drawWorkoutChart() {
+  const c = $('wo-chart');
+  const dpr = window.devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  if (!W || !H) return;
+  if (c.width !== Math.round(W * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+  const ctx = c.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const w = S.workout, ftp = settings.ftp;
+  const frac = s => (k => (s.abs ? s[k] / ftp : s[k]));
+  let maxF = 1.2;
+  for (const s of w.segments) if (!s.free) maxF = Math.max(maxF, frac(s)('from'), frac(s)('to'));
+  const x = t => (t / w.duration) * W;
+  const y = f => H - (f / (maxF * 1.05)) * H;
+  for (const s of w.segments) {
+    const f0 = s.free ? 0.5 : frac(s)('from'), f1 = s.free ? 0.5 : frac(s)('to');
+    ctx.fillStyle = s.free ? '#3a414c' : zoneColor((f0 + f1) / 2);
+    ctx.beginPath();
+    ctx.moveTo(x(s.start), H);
+    ctx.lineTo(x(s.start), y(f0));
+    ctx.lineTo(x(s.start + s.dur), y(f1));
+    ctx.lineTo(x(s.start + s.dur), H);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const px = x(Math.min(S.wT, w.duration));
+  ctx.fillStyle = 'rgba(15,18,22,0.55)';
+  ctx.fillRect(0, 0, px, H);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(px - 1, 0, 2, H);
+}
+
+let toastTimer = null;
+function toast(msg, ms = 3500) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+function showModal(title, html, actions) {
+  $('modal-title').textContent = title;
+  $('modal-body').innerHTML = html;
+  const box = $('modal-actions');
+  box.innerHTML = '';
+  for (const a of actions) {
+    const b = document.createElement('button');
+    b.className = 'btn ' + (a.cls || '');
+    b.textContent = a.label;
+    b.addEventListener('click', a.onClick);
+    box.appendChild(b);
+  }
+  $('modal').classList.remove('hidden');
+}
+function closeModal() { $('modal').classList.add('hidden'); }
+
+// ---------------- menu ----------------
+
+function openSheet() {
+  fillSettings();
+  renderProgress();
+  renderRides();
+  renderWorkoutInfo();
+  $('sheet').classList.remove('hidden');
+}
+function closeSheet() { $('sheet').classList.add('hidden'); }
+
+function fillSettings() {
+  $('set-rider').value = settings.riderKg;
+  $('set-bike').value = settings.bikeKg;
+  $('set-ftp').value = settings.ftp;
+  $('set-diff').value = settings.difficulty;
+  $('set-cda').value = settings.cda.toFixed(2);
+  $('set-crr').value = String(settings.crr);
+  $('set-key').value = settings.intervalsKey;
+  $('set-athlete').value = settings.intervalsAthlete;
+}
+
+function saveSettings() {
+  const num = (id, min, max, fallback) => {
+    const v = parseFloat(String($(id).value).replace(',', '.'));
+    return isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+  };
+  settings = {
+    ...settings,
+    riderKg: num('set-rider', 30, 200, settings.riderKg),
+    bikeKg: num('set-bike', 3, 30, settings.bikeKg),
+    ftp: Math.round(num('set-ftp', 50, 600, settings.ftp)),
+    difficulty: Math.round(num('set-diff', 0, 150, settings.difficulty)),
+    cda: parseFloat($('set-cda').value),
+    crr: parseFloat($('set-crr').value),
+    intervalsKey: $('set-key').value.trim(),
+    intervalsAthlete: $('set-athlete').value.trim() || '0',
+  };
+  store.setSettings(settings);
+  applyTrainerSim();
+  S.sentGrade = null;
+  toast('Instellingen opgeslagen');
+}
+
+function applyTrainerSim() {
+  trainer.sim.riderKg = settings.riderKg + settings.bikeKg;
+  trainer.sim.crr = settings.crr;
+}
+
+function renderProgress() {
+  const pct = (S.dist / route.total) * 100;
+  $('prog-text').textContent =
+    `Je staat op km ${nf1.format(S.dist / 1000)} van ${nf1.format(route.total / 1000)} (${nf1.format(pct)}%). Nog ${nf1.format((route.total - S.dist) / 1000)} km naar het Drielandenpunt.`;
+  $('prog-km').value = (S.dist / 1000).toFixed(1);
+}
+
+function renderRides() {
+  const ul = $('ride-list');
+  const rides = store.getRides();
+  if (!rides.length) { ul.innerHTML = '<li class="muted">Nog geen ritten opgeslagen.</li>'; return; }
+  ul.innerHTML = '';
+  for (const r of rides) {
+    const li = document.createElement('li');
+    li.innerHTML = `<div><b>${fmtDate(r.date)} · ${nf1.format(r.distance / 1000)} km</b>
+      <small>km ${nf1.format(r.startDist / 1000)} → ${nf1.format(r.endDist / 1000)} · ${fmtTime(r.time)} · ${nf0.format(r.avgP)} W${r.workout ? ' · ' + esc(r.workout) : ''}</small></div>`;
+    const wrap = document.createElement('div');
+    wrap.className = 'row';
+    if (r.samples) {
+      const b = document.createElement('button');
+      b.className = 'btn';
+      b.textContent = 'FIT';
+      b.addEventListener('click', () => downloadFit(r));
+      wrap.appendChild(b);
+    }
+    const del = document.createElement('button');
+    del.className = 'btn';
+    del.textContent = '✕';
+    del.setAttribute('aria-label', 'Rit verwijderen');
+    del.addEventListener('click', () => {
+      if (confirm('Deze rit uit de lijst verwijderen? Je voortgang op de route verandert niet.')) {
+        store.deleteRide(r.id);
+        renderRides();
+      }
+    });
+    wrap.appendChild(del);
+    li.appendChild(wrap);
+    ul.appendChild(li);
+  }
+}
+
+function renderWorkoutInfo() {
+  const w = S.workout;
+  $('wo-current').textContent = w
+    ? `Geladen: ${w.name} (${fmtTime(w.duration)}). De trainer volgt de wattages in ERG-modus, en je fietst intussen verder over de route.`
+    : 'Geen workout geladen, je fietst vrij over de route.';
+  $('wo-clear').hidden = !w;
+}
+
+function loadWorkout(w) {
+  S.workout = w;
+  S.wT = 0;
+  S.workoutDone = false;
+  S.intensity = 1;
+  S.sentErg = null;
+  renderWorkoutInfo();
+  closeSheet();
+  toast(`Workout geladen: ${w.name} (${fmtTime(w.duration)})`);
+}
+
+function setDeviceStatus(dev, dotId, textId, btnId) {
+  const s = dev.status;
+  $(textId).textContent = dev.connected ? `${s} · ${dev.name}` : s;
+  $(btnId).textContent = dev.connected || dev.wanted ? 'Ontkoppelen' : 'Verbinden';
+  $(dotId).classList.toggle('on', dev.connected);
+  $(dotId).classList.toggle('busy', !dev.connected && dev.wanted);
+}
+
+async function connectDevice(dev) {
+  if (dev.connected || dev.wanted) { dev.disconnect(); return; }
+  try {
+    await dev.connect();
+  } catch (e) {
+    if (e && e.name === 'NotFoundError') return; // gebruiker annuleerde
+    console.error(e);
+    dev.wanted = false;
+    dev.setStatus('Niet verbonden');
+    toast('Verbinden mislukt: ' + (e.message || e));
+  }
+}
+
+function setupUI() {
+  document.querySelectorAll('#view-seg button').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
+  $('zoom-in').addEventListener('click', () => { (S.view === 'old' ? old : modern).zoomBy(1); S.mapDirty = true; });
+  $('zoom-out').addEventListener('click', () => { (S.view === 'old' ? old : modern).zoomBy(-1); S.mapDirty = true; });
+
+  // oude kaarten: jaar kiezen
+  const slider = $('year-slider');
+  slider.max = OLD_YEARS.length - 1;
+  slider.value = Math.max(0, OLD_YEARS.indexOf(settings.oldYear));
+  $('year-label').textContent = yearLabel(OLD_YEARS[slider.value]);
+  let yearTimer = null;
+  const setYearIdx = i => {
+    i = Math.max(0, Math.min(OLD_YEARS.length - 1, i));
+    slider.value = i;
+    const y = OLD_YEARS[i];
+    $('year-label').textContent = yearLabel(y);
+    clearTimeout(yearTimer);
+    yearTimer = setTimeout(() => {
+      settings.oldYear = y;
+      store.setSettings(settings);
+      old && old.setYear(y);
+    }, 250);
+  };
+  slider.addEventListener('input', () => setYearIdx(+slider.value));
+  $('year-prev').addEventListener('click', () => setYearIdx(+slider.value - 1));
+  $('year-next').addEventListener('click', () => setYearIdx(+slider.value + 1));
+
+  $('btn-start').addEventListener('click', startRide);
+  $('btn-pause').addEventListener('click', togglePause);
+  $('btn-stop').addEventListener('click', stopRide);
+  $('btn-menu').addEventListener('click', openSheet);
+  $('sheet-close').addEventListener('click', closeSheet);
+  $('sheet').addEventListener('click', e => { if (e.target === $('sheet')) closeSheet(); });
+
+  // bluetooth
+  if (!bluetoothAvailable()) {
+    $('bt-warning').classList.remove('hidden');
+    $('btn-trainer').disabled = true;
+    $('btn-hr').disabled = true;
+  }
+  applyTrainerSim();
+  const upTrainer = () => setDeviceStatus(trainer, 'dot-trainer', 'st-trainer', 'btn-trainer');
+  const upHr = () => setDeviceStatus(hrm, 'dot-hr', 'st-hr', 'btn-hr');
+  trainer.addEventListener('status', () => {
+    upTrainer();
+    S.sentErg = S.sentGrade = null;
+    if (trainer.status === 'Verbonden') toast('Trainer verbonden');
+  });
+  hrm.addEventListener('status', () => { upHr(); if (hrm.status === 'Verbonden') toast('Hartslagband verbonden'); });
+  trainer.addEventListener('data', e => {
+    const d = e.detail, now = performance.now();
+    if (d.power != null) { S.tr.power = d.power; S.tr.powerTs = now; }
+    if (d.cadence != null) { S.tr.cad = d.cadence; S.tr.cadTs = now; }
+  });
+  hrm.addEventListener('data', e => { S.hrVal = e.detail.hr; S.hrTs = performance.now(); });
+  $('btn-trainer').addEventListener('click', () => connectDevice(trainer));
+  $('btn-hr').addEventListener('click', () => connectDevice(hrm));
+  upTrainer();
+  upHr();
+
+  // simulatie
+  $('demo-toggle').addEventListener('change', e => { S.demo = e.target.checked; updateControls(); });
+  $('demo-power').addEventListener('input', e => {
+    S.demoPower = +e.target.value;
+    $('demo-val').textContent = `${S.demoPower} W`;
+  });
+
+  // workouts
+  $('wo-file').addEventListener('change', async e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    try {
+      loadWorkout(parseWorkoutFile(await f.text(), f.name));
+    } catch (err) {
+      toast('Workout laden mislukt: ' + err.message);
+    }
+  });
+  $('wo-clear').addEventListener('click', () => {
+    S.workout = null;
+    S.sentErg = S.sentGrade = null;
+    renderWorkoutInfo();
+    toast('Workout verwijderd, je fietst vrij verder');
+  });
+  $('wo-intervals').addEventListener('click', async () => {
+    const ul = $('wo-list');
+    if (!settings.intervalsKey) {
+      toast('Vul eerst je Intervals.icu API-sleutel in bij Instellingen');
+      $('set-key').focus();
+      return;
+    }
+    ul.innerHTML = '<li class="muted">Ophalen…</li>';
+    try {
+      const list = await intervalsPlanned(settings.intervalsKey, settings.intervalsAthlete);
+      if (!list.length) { ul.innerHTML = '<li class="muted">Geen geplande fietsworkouts gevonden (2 dagen terug t/m 7 dagen vooruit).</li>'; return; }
+      ul.innerHTML = '';
+      for (const it of list) {
+        const li = document.createElement('li');
+        li.innerHTML = `<div><b>${esc(it.name)}</b><small>${esc(it.date)}${it.duration ? ' · ' + fmtTime(it.duration) : ''}</small></div>`;
+        const b = document.createElement('button');
+        b.className = 'btn primary';
+        b.textContent = 'Laden';
+        b.addEventListener('click', async () => {
+          b.disabled = true;
+          try { loadWorkout(await intervalsWorkout(settings.intervalsKey, settings.intervalsAthlete, it.id)); }
+          catch (err) { toast(err.message); }
+          b.disabled = false;
+        });
+        li.appendChild(b);
+        ul.appendChild(li);
+      }
+    } catch (err) {
+      ul.innerHTML = `<li class="muted">${esc(err.message)}</li>`;
+    }
+  });
+  $('wo-minus').addEventListener('click', () => { S.intensity = Math.max(0.5, Math.round((S.intensity - 0.05) * 100) / 100); });
+  $('wo-plus').addEventListener('click', () => { S.intensity = Math.min(1.5, Math.round((S.intensity + 0.05) * 100) / 100); });
+
+  // voortgang
+  $('prog-set').addEventListener('click', () => {
+    if (S.riding) { toast('Stop eerst je rit'); return; }
+    const km = parseFloat(String($('prog-km').value).replace(',', '.'));
+    if (!isFinite(km)) return;
+    S.dist = route.clamp(km * 1000);
+    store.setProgress(S.dist);
+    resetMilestones();
+    S.heading = route.heading(S.dist);
+    S.mapDirty = true;
+    renderProgress();
+    updateControls();
+    toast(`Positie gezet op km ${nf1.format(S.dist / 1000)}`);
+  });
+
+  $('set-save').addEventListener('click', saveSettings);
+  updateControls();
+}

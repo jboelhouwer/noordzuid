@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#0f1216">
+  <title>Noord–Zuid Indoor</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/proj4@2.12.1/dist/proj4.js"></script>
+  <script src="https://unpkg.com/proj4leaflet@1.0.2/src/proj4leaflet.js"></script>
+</head>
+<body>
+<div id="app">
+  <main id="stage">
+    <div id="map-modern" class="map"></div>
+    <div id="map-old" class="map hidden"></div>
+
+    <div id="topbar">
+      <div class="seg" id="view-seg" role="tablist" aria-label="Kaartweergave">
+        <button data-view="nav" role="tab">Navigatie</button>
+        <button data-view="north" role="tab">Noord</button>
+        <button data-view="old" role="tab">Oude kaart</button>
+      </div>
+      <div class="top-right">
+        <span class="dev-dot" id="dot-trainer" title="Trainer">Trainer</span>
+        <span class="dev-dot" id="dot-hr" title="Hartslag">HR</span>
+        <button class="icon-btn" id="btn-menu" aria-label="Menu">
+          <svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div id="year-box" class="hidden">
+      <button class="icon-btn small" id="year-prev" aria-label="Eerder jaar">‹</button>
+      <input type="range" id="year-slider" min="0" max="0" step="1" aria-label="Jaar van de kaart">
+      <button class="icon-btn small" id="year-next" aria-label="Later jaar">›</button>
+      <span id="year-label">1900</span>
+    </div>
+
+    <div id="workout-box" class="hidden">
+      <div class="wo-head">
+        <span id="wo-name">Workout</span>
+        <span class="wo-int">
+          <button class="icon-btn small" id="wo-minus" aria-label="Intensiteit lager">−</button>
+          <span id="wo-intensity">100%</span>
+          <button class="icon-btn small" id="wo-plus" aria-label="Intensiteit hoger">+</button>
+        </span>
+      </div>
+      <div class="wo-main">
+        <div><span class="wo-target" id="wo-target">—</span><span class="unit">W</span></div>
+        <div class="wo-remain"><span id="wo-remain">0:00</span><small id="wo-next"></small></div>
+      </div>
+      <canvas id="wo-chart"></canvas>
+    </div>
+
+    <div id="map-info">
+      <div id="grade-badge">0,0%</div>
+      <div id="next-wp"></div>
+    </div>
+    <div id="zoom-box">
+      <button class="icon-btn" id="zoom-in" aria-label="Inzoomen">+</button>
+      <button class="icon-btn" id="zoom-out" aria-label="Uitzoomen">−</button>
+    </div>
+    <div id="demo-box" class="hidden">
+      <label>Simulatie <b id="demo-val">150 W</b></label>
+      <input type="range" id="demo-power" min="0" max="450" step="5" value="150">
+    </div>
+  </main>
+
+  <aside id="panel">
+    <div id="stats">
+      <div class="tile big"><label>Vermogen</label><div><b id="s-power">0</b><span>W</span></div></div>
+      <div class="tile big"><label>Snelheid</label><div><b id="s-speed">0,0</b><span>km/u</span></div></div>
+      <div class="tile"><label>Hartslag</label><div><b id="s-hr">–</b><span>bpm</span></div></div>
+      <div class="tile"><label>Cadans</label><div><b id="s-cad">–</b><span>rpm</span></div></div>
+      <div class="tile"><label>Tijd</label><div><b id="s-time">0:00</b></div></div>
+      <div class="tile"><label>Afstand</label><div><b id="s-dist">0,00</b><span>km</span></div></div>
+      <div class="tile"><label>Klimmeters</label><div><b id="s-asc">0</b><span>m</span></div></div>
+      <div class="tile"><label>Nog te gaan</label><div><b id="s-togo">0</b><span>km</span></div></div>
+    </div>
+    <canvas id="profile"></canvas>
+    <div id="controls">
+      <button class="btn primary" id="btn-start">Start rit</button>
+      <button class="btn" id="btn-pause" hidden>Pauze</button>
+      <button class="btn danger" id="btn-stop" hidden>Stop</button>
+    </div>
+  </aside>
+
+  <!-- Menu -->
+  <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <div class="sheet-inner">
+      <header>
+        <h2 id="sheet-title">Menu</h2>
+        <button class="icon-btn" id="sheet-close" aria-label="Sluiten">✕</button>
+      </header>
+
+      <section>
+        <h3>Apparaten</h3>
+        <p id="bt-warning" class="warn hidden">Deze browser ondersteunt geen Bluetooth. Gebruik Chrome op je Pixel of laptop.</p>
+        <div class="row">
+          <div><b>Trainer</b><small id="st-trainer">Niet verbonden</small></div>
+          <button class="btn" id="btn-trainer">Verbinden</button>
+        </div>
+        <div class="row">
+          <div><b>Hartslagband</b><small id="st-hr">Niet verbonden</small></div>
+          <button class="btn" id="btn-hr">Verbinden</button>
+        </div>
+        <label class="check"><input type="checkbox" id="demo-toggle"> Simulatie zonder trainer (om de app uit te proberen)</label>
+      </section>
+
+      <section>
+        <h3>Workout (ERG)</h3>
+        <div id="wo-current" class="muted">Geen workout geladen, je fietst vrij over de route.</div>
+        <div class="row wrap">
+          <label class="btn file">Bestand laden (.zwo, .mrc, .erg)<input type="file" id="wo-file" accept=".zwo,.mrc,.erg,.xml,.txt" hidden></label>
+          <button class="btn" id="wo-clear" hidden>Workout verwijderen</button>
+        </div>
+        <div class="row wrap">
+          <button class="btn" id="wo-intervals">Geplande workouts uit Intervals.icu</button>
+        </div>
+        <ul id="wo-list" class="list"></ul>
+      </section>
+
+      <section>
+        <h3>Voortgang</h3>
+        <p id="prog-text" class="muted"></p>
+        <div class="row wrap">
+          <label class="inline">Ga naar km <input type="number" id="prog-km" min="0" step="0.1" inputmode="decimal"></label>
+          <button class="btn" id="prog-set">Positie zetten</button>
+        </div>
+      </section>
+
+      <section>
+        <h3>Ritten</h3>
+        <ul id="ride-list" class="list"></ul>
+      </section>
+
+      <section>
+        <h3>Instellingen</h3>
+        <div class="grid2">
+          <label>Gewicht (kg)<input type="number" id="set-rider" step="0.5" inputmode="decimal"></label>
+          <label>Fiets (kg)<input type="number" id="set-bike" step="0.5" inputmode="decimal"></label>
+          <label>FTP (W)<input type="number" id="set-ftp" step="1" inputmode="numeric"></label>
+          <label>Moeilijkheid helling (%)<input type="number" id="set-diff" min="0" max="150" step="5" inputmode="numeric"></label>
+          <label>Houding
+            <select id="set-cda">
+              <option value="0.40">Rechtop</option>
+              <option value="0.36">Handen op de remgrepen</option>
+              <option value="0.30">Onderbeugel</option>
+            </select>
+          </label>
+          <label>Wegdek
+            <select id="set-crr">
+              <option value="0.004">Glad asfalt</option>
+              <option value="0.005">Normaal asfalt</option>
+              <option value="0.007">Ruw / klinkers</option>
+            </select>
+          </label>
+        </div>
+        <h4>Intervals.icu</h4>
+        <p class="muted small">Je API-sleutel vind je op intervals.icu onder Settings → Developer Settings. Werkt ook met een gratis account. De sleutel blijft alleen op dit apparaat.</p>
+        <div class="grid2">
+          <label>API-sleutel<input type="password" id="set-key" autocomplete="off"></label>
+          <label>Atleet-ID<input type="text" id="set-athlete" placeholder="0 = jezelf" autocomplete="off"></label>
+        </div>
+        <div class="row"><button class="btn primary" id="set-save">Instellingen opslaan</button></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Dialoog (rit klaar, hervatten, bevestigen) -->
+  <div id="modal" class="sheet hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h2 id="modal-title"></h2>
+      <div id="modal-body"></div>
+      <div id="modal-actions" class="row wrap end"></div>
+    </div>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+</div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
