@@ -3,11 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-  <meta name="theme-color" content="#0f1216">
+  <meta name="theme-color" content="#ffffff">
   <title>Noord–Zuid Indoor</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <link rel="stylesheet" href="css/style.css">
@@ -25,72 +28,83 @@
     <div id="topbar">
       <div class="seg" id="view-seg" role="tablist" aria-label="Kaartweergave">
         <button data-view="nav" role="tab">Navigatie</button>
-        <button data-view="north" role="tab">Noord</button>
         <button data-view="old" role="tab">Oude kaart</button>
       </div>
-      <div class="top-right">
-        <span class="dev-dot" id="dot-trainer" title="Trainer">Trainer</span>
-        <span class="dev-dot" id="dot-hr" title="Hartslag">HR</span>
-        <button class="icon-btn" id="btn-menu" aria-label="Menu">
-          <svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+      <button class="icon-btn round" id="btn-menu" aria-label="Menu: rit, apparaten, workout en instellingen">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <div id="top-stack">
+      <div id="year-box" class="hidden">
+        <button class="icon-btn small" id="year-prev" aria-label="Eerder jaar">‹</button>
+        <input type="range" id="year-slider" min="0" max="0" step="1" aria-label="Jaar van de kaart">
+        <button class="icon-btn small" id="year-next" aria-label="Later jaar">›</button>
+        <span id="year-label">1900</span>
+      </div>
+
+      <div id="workout-box" class="hidden">
+        <div class="wo-head">
+          <span id="wo-name">Workout</span>
+          <span class="wo-int">
+            <button class="icon-btn small" id="wo-minus" aria-label="Intensiteit lager">−</button>
+            <span id="wo-intensity">100%</span>
+            <button class="icon-btn small" id="wo-plus" aria-label="Intensiteit hoger">+</button>
+          </span>
+        </div>
+        <div class="wo-main">
+          <div><span class="wo-target" id="wo-target">—</span><span class="unit">W</span></div>
+          <div class="wo-remain"><span id="wo-remain">0:00</span><small id="wo-next"></small></div>
+        </div>
+        <canvas id="wo-chart"></canvas>
+      </div>
+
+      <div id="demo-box" class="hidden">
+        <label for="demo-power">Simulatie <b id="demo-val">150 W</b></label>
+        <input type="range" id="demo-power" min="0" max="450" step="5" value="150">
+      </div>
+    </div>
+
+    <div id="map-bottom">
+      <div id="map-info">
+        <div id="grade-badge" class="chip strong">0,0%</div>
+        <div id="next-wp" class="chip"></div>
+      </div>
+      <div id="ride-cta" hidden>
+        <button class="cta" id="btn-start">Start rit</button>
+        <button class="cta" id="btn-resume" hidden>Hervat rit</button>
+      </div>
+      <div id="zoom-box">
+        <button class="icon-btn follow hidden" id="btn-follow" aria-label="Volg mij" title="Volg mij">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="3.5" fill="currentColor"/><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         </button>
+        <button class="icon-btn" id="zoom-out" aria-label="Uitzoomen">−</button>
+        <button class="icon-btn" id="zoom-in" aria-label="Inzoomen">+</button>
       </div>
-    </div>
-
-    <div id="year-box" class="hidden">
-      <button class="icon-btn small" id="year-prev" aria-label="Eerder jaar">‹</button>
-      <input type="range" id="year-slider" min="0" max="0" step="1" aria-label="Jaar van de kaart">
-      <button class="icon-btn small" id="year-next" aria-label="Later jaar">›</button>
-      <span id="year-label">1900</span>
-    </div>
-
-    <div id="workout-box" class="hidden">
-      <div class="wo-head">
-        <span id="wo-name">Workout</span>
-        <span class="wo-int">
-          <button class="icon-btn small" id="wo-minus" aria-label="Intensiteit lager">−</button>
-          <span id="wo-intensity">100%</span>
-          <button class="icon-btn small" id="wo-plus" aria-label="Intensiteit hoger">+</button>
-        </span>
-      </div>
-      <div class="wo-main">
-        <div><span class="wo-target" id="wo-target">—</span><span class="unit">W</span></div>
-        <div class="wo-remain"><span id="wo-remain">0:00</span><small id="wo-next"></small></div>
-      </div>
-      <canvas id="wo-chart"></canvas>
-    </div>
-
-    <div id="map-info">
-      <div id="grade-badge">0,0%</div>
-      <div id="next-wp"></div>
-    </div>
-    <div id="zoom-box">
-      <button class="icon-btn" id="zoom-in" aria-label="Inzoomen">+</button>
-      <button class="icon-btn" id="zoom-out" aria-label="Uitzoomen">−</button>
-    </div>
-    <div id="demo-box" class="hidden">
-      <label>Simulatie <b id="demo-val">150 W</b></label>
-      <input type="range" id="demo-power" min="0" max="450" step="5" value="150">
     </div>
   </main>
 
   <aside id="panel">
+    <div id="main-stats">
+      <div class="big-stat"><span class="lbl">Vermogen</span><div class="val"><b id="s-power">0</b><span>W</span></div></div>
+      <div class="big-stat"><span class="lbl">Snelheid</span><div class="val"><b id="s-speed">0,0</b><span>km/u</span></div></div>
+    </div>
     <div id="stats">
-      <div class="tile big"><label>Vermogen</label><div><b id="s-power">0</b><span>W</span></div></div>
-      <div class="tile big"><label>Snelheid</label><div><b id="s-speed">0,0</b><span>km/u</span></div></div>
-      <div class="tile"><label>Hartslag</label><div><b id="s-hr">–</b><span>bpm</span></div></div>
-      <div class="tile"><label>Cadans</label><div><b id="s-cad">–</b><span>rpm</span></div></div>
-      <div class="tile"><label>Tijd</label><div><b id="s-time">0:00</b></div></div>
-      <div class="tile"><label>Afstand</label><div><b id="s-dist">0,00</b><span>km</span></div></div>
-      <div class="tile"><label>Klimmeters</label><div><b id="s-asc">0</b><span>m</span></div></div>
-      <div class="tile"><label>Nog te gaan</label><div><b id="s-togo">0</b><span>km</span></div></div>
+      <div class="cell"><span class="lbl">Hartslag</span><b id="s-hr">–</b></div>
+      <div class="cell"><span class="lbl">Cadans</span><b id="s-cad">–</b></div>
+      <div class="cell"><span class="lbl">Tijd</span><b id="s-time">0:00</b></div>
+      <div class="cell"><span class="lbl">Afstand</span><b id="s-dist">0,0 km</b></div>
+      <div class="cell"><span class="lbl">Klimmeters</span><b id="s-asc">0 m</b></div>
+      <div class="cell"><span class="lbl">Helling</span><b id="s-grade">0,0%</b></div>
     </div>
-    <canvas id="profile"></canvas>
-    <div id="controls">
-      <button class="btn primary" id="btn-start">Start rit</button>
-      <button class="btn" id="btn-pause" hidden>Pauze</button>
-      <button class="btn danger" id="btn-stop" hidden>Stop</button>
+    <div id="route-progress">
+      <div class="rp-top"><span><b id="rp-pct">0,0%</b> · km <span id="rp-km">0,0</span></span><span>nog <span id="rp-togo">0,0</span> km</span></div>
+      <div class="rp-track" id="rp-track" role="progressbar" aria-label="Voortgang over de hele route" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="rp-fill" id="rp-fill"></div>
+        <div class="rp-dot" id="rp-dot"></div>
+      </div>
     </div>
+    <canvas id="profile" aria-label="Hoogteprofiel van de komende kilometers"></canvas>
   </aside>
 
   <!-- Menu -->
@@ -100,6 +114,16 @@
         <h2 id="sheet-title">Menu</h2>
         <button class="icon-btn" id="sheet-close" aria-label="Sluiten">✕</button>
       </header>
+
+      <section id="ride-section">
+        <h3>Rit</h3>
+        <p id="ride-status" class="muted">Je fietst nog niet.</p>
+        <div class="row wrap">
+          <button class="btn primary" id="btn-start2">Start rit</button>
+          <button class="btn" id="btn-pause" hidden>Pauze</button>
+          <button class="btn danger" id="btn-stop" hidden>Stop</button>
+        </div>
+      </section>
 
       <section>
         <h3>Apparaten</h3>

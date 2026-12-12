@@ -1,8 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#0f1216"/>
-  <path d="M150 110 C 250 170, 190 250, 280 300 S 330 380, 360 410" fill="none" stroke="#2f6fed" stroke-width="26" stroke-linecap="round"/>
-  <path d="M150 110 C 250 170, 190 250, 280 300" fill="none" stroke="#ff7a1a" stroke-width="26" stroke-linecap="round"/>
-  <circle cx="150" cy="110" r="26" fill="#fff"/>
-  <path d="M360 360 l0 -90 l55 22 l-55 22" fill="#ff7a1a" stroke="#fff" stroke-width="10" stroke-linejoin="round"/>
-  <circle cx="280" cy="300" r="30" fill="#ff7a1a" stroke="#fff" stroke-width="10"/>
+  <defs>
+    <radialGradient id="violet" cx="0.35" cy="0.3" r="0.75"><stop offset="0" stop-color="#b3a6ff"/><stop offset="0.38" stop-color="#6e54ff"/><stop offset="1" stop-color="#3418b8"/></radialGradient>
+    <radialGradient id="shadow"><stop offset="0" stop-color="#000000" stop-opacity="0.3"/><stop offset="1" stop-color="#000000" stop-opacity="0"/></radialGradient>
+  </defs>
+  <!-- de route van noord naar zuid: boven gereden (paars), onder nog te gaan (zwart), de helm is waar je nu bent -->
+  <rect width="512" height="512" fill="#ffffff"/>
+  <path d="M232 -20 C 250 40 330 70 312 128 C 296 182 196 186 200 246 C 204 304 318 300 322 362 C 326 420 250 440 262 540" fill="none" stroke="#e3e3e3" stroke-width="44" stroke-linecap="round"/>
+  <path d="M200 246 C 204 304 318 300 322 362 C 326 420 250 440 262 540" fill="none" stroke="#121212" stroke-width="14" stroke-linecap="round"/>
+  <path d="M232 -20 C 250 40 330 70 312 128 C 296 182 196 186 200 246" fill="none" stroke="#5b3df5" stroke-width="34" stroke-linecap="round"/>
+  <ellipse cx="212" cy="290" rx="62" ry="14" fill="url(#shadow)"/>
+  <circle cx="200" cy="246" r="46" fill="url(#violet)" stroke="#ffffff" stroke-width="12"/>
+  <path d="M174 256 Q200 272 226 256" stroke="#ffffff" stroke-width="7" fill="none" stroke-linecap="round"/>
 </svg>

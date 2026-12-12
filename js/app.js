@@ -22,9 +22,6 @@ function fmtTime(sec) {
 }
 const fmtDate = ts => new Date(ts).toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short' });
 
-const gradeColor = g =>
-  g < -1 ? '#5aa7ff' : g < 2 ? '#3fbf6f' : g < 4 ? '#d7c93a' : g < 6 ? '#f39a2b' : g < 8 ? '#e8542f' : '#b5179e';
-
 let settings = store.getSettings();
 let route, modern, old, profile;
 const trainer = new Trainer();
@@ -58,6 +55,7 @@ async function init() {
   S.heading = route.heading(S.dist);
   modern = new ModernMap($('map-modern'), route, route.at(S.dist));
   profile = new Profile($('profile'), route);
+  buildRouteProgress();
   setupUI();
   setView(settings.view || 'nav');
   checkUnfinishedRide();
@@ -77,6 +75,7 @@ function resetMilestones() {
 // ---------------- weergave ----------------
 
 function setView(v) {
+  if (v !== 'old') v = 'nav';
   S.view = v;
   settings.view = v;
   store.setSettings(settings);
@@ -89,15 +88,28 @@ function setView(v) {
     if (!old) old = new OldMap($('map-old'), route, route.at(S.dist), settings.oldYear);
     else old.resize();
   } else {
-    modern.setMode(v);
     modern.resize();
   }
   S.mapDirty = true;
 }
 
-let lastFrame = 0, lastDrawnD = -1, lastDrawnH = -1;
+const activeMap = () => (S.view === 'old' ? old : modern);
+
+const FOLLOW_RESUME_MS = 30000; // na een halve minuut niets doen gaat de kaart je weer volgen
+let lastFrame = 0, lastAnim = 0, lastDrawnD = -1;
+
 function frame(now) {
   requestAnimationFrame(frame);
+  const map = activeMap();
+  if (!map) return;
+  animateRider(map, now);
+
+  if (!map.follow && now - map.lastInteract > FOLLOW_RESUME_MS) {
+    map.setFollow(true);
+    S.mapDirty = true;
+  }
+  $('btn-follow').classList.toggle('hidden', map.follow);
+
   const minGap = S.view === 'old' ? 90 : 33;
   if (now - lastFrame < minGap) return;
   lastFrame = now;
@@ -108,10 +120,19 @@ function frame(now) {
   S.heading = (S.heading + diff * 0.08 + 360) % 360;
   if (!S.mapDirty && Math.abs(d - lastDrawnD) < 0.02 && Math.abs(diff) < 0.05) return;
   S.mapDirty = false;
-  lastDrawnD = d; lastDrawnH = S.heading;
-  const pos = route.at(d);
-  if (S.view === 'old') old && old.update(pos, S.heading, d);
-  else modern.update(pos, S.heading, d);
+  lastDrawnD = d;
+  map.update(route.at(d), S.heading, d);
+}
+
+// de fietser: knieën op je cadans, banden op je snelheid, stil als jij stilstaat
+function animateRider(map, now) {
+  const dt = Math.min(0.1, Math.max(0, (now - lastAnim) / 1000));
+  lastAnim = now;
+  const moving = S.riding && !S.paused && S.v > 0.3;
+  const rpm = moving ? (S.cad > 0 ? S.cad : S.P > 0 ? 85 : 0) : 0;
+  S.crank = ((S.crank || 0.6) + (rpm / 60) * 2 * Math.PI * dt) % (2 * Math.PI);
+  S.roll = ((S.roll || 0) + (moving ? Math.min(12, S.v * 1.5) : 0) * dt) % 400;
+  map.cyclist.draw(S.crank, S.roll);
 }
 
 // ---------------- simulatie ----------------
@@ -458,29 +479,82 @@ function updateStats() {
   $('s-hr').textContent = S.hr > 0 ? S.hr : '–';
   $('s-cad').textContent = hasCad ? nf0.format(S.cad) : '–';
   $('s-time').textContent = fmtTime(r ? r.active : 0);
-  $('s-dist').textContent = nf2.format(r ? (S.dist - r.startDist) / 1000 : 0);
-  $('s-asc').textContent = nf0.format(r ? r.ascent : 0);
-  $('s-togo').textContent = nf1.format((route.total - S.dist) / 1000);
+  $('s-dist').textContent = `${nf1.format(r ? (S.dist - r.startDist) / 1000 : 0)} km`;
+  $('s-asc').textContent = `${nf0.format(r ? r.ascent : 0)} m`;
 
-  const g = S.grade;
-  const badge = $('grade-badge');
-  badge.textContent = `${g > 0.05 ? '↗ ' : g < -0.05 ? '↘ ' : ''}${nf1.format(g)}%`;
-  badge.style.borderLeftColor = gradeColor(g);
+  const grade = `${nf1.format(Math.abs(S.grade) < 0.05 ? 0 : S.grade)}%`;
+  $('grade-badge').textContent = grade;
+  $('s-grade').textContent = grade;
   const next = route.waypoints.find(w => w.dist > S.dist + 1);
-  $('next-wp').textContent = next ? `${next.name} over ${nf1.format((next.dist - S.dist) / 1000)} km` : '';
+  $('next-wp').textContent = next ? `${next.name.split(' ')[0]} · ${nf1.format((next.dist - S.dist) / 1000)} km` : '';
+  if (S.riding && !$('sheet').classList.contains('hidden')) updateRideStatus();
 
   updateWorkoutUI();
+  updateRouteProgress();
+  if (S.view === 'old' && old) placeOldCyclist();
   if (statCount % 2 === 0) profile.draw(S.dist);
 }
 
+// Voortgangsbalk over de hele route; een streepje markeert elk tussenpunt (het Middelpunt van Nederland).
+function buildRouteProgress() {
+  const track = $('rp-track');
+  for (const w of route.waypoints.slice(1, -1)) {
+    const tick = document.createElement('div');
+    tick.className = 'rp-tick';
+    tick.title = w.name;
+    tick.style.left = `${(w.dist / route.total) * 100}%`;
+    track.insertBefore(tick, $('rp-dot'));
+  }
+}
+
+function updateRouteProgress() {
+  const pct = Math.min(100, Math.max(0, (S.dist / route.total) * 100));
+  $('rp-pct').textContent = `${nf1.format(pct)}%`;
+  $('rp-km').textContent = nf1.format(S.dist / 1000);
+  $('rp-togo').textContent = nf1.format((route.total - S.dist) / 1000);
+  $('rp-fill').style.width = `${pct}%`;
+  $('rp-dot').style.left = `${pct}%`;
+  $('rp-track').setAttribute('aria-valuenow', pct.toFixed(1));
+}
+
+// Op de oude kaart (altijd noord boven) zetten we de fietser midden in het vrije stuk
+// tussen de kaartjes bovenin (jaar, workout) en de knoppen onderin.
+function placeOldCyclist() {
+  const stage = $('stage').getBoundingClientRect();
+  if (!stage.height) return;
+  const stack = $('top-stack').getBoundingClientRect();
+  const top = Math.max($('topbar').getBoundingClientRect().bottom, stack.height ? stack.bottom : 0) - stage.top;
+  const bottom = $('map-bottom').getBoundingClientRect().top - stage.top;
+  const offset = Math.max(0, Math.round((top + bottom) / 2 - stage.height / 2));
+  if (offset !== old.offsetY) { old.offsetY = offset; S.mapDirty = true; }
+}
+
+// Onderin de kaart staat de startknop (of Hervat) zolang je niet fietst; tijdens het rijden staan daar
+// de helling en het volgende punt. Pauze en Stop zitten in het menu.
 function updateControls() {
+  const startLabel = S.dist > 1 ? `Verder vanaf km ${nf1.format(S.dist / 1000)}` : 'Start rit';
+  const showCta = !S.riding || S.paused;
+  $('ride-cta').hidden = !showCta;
+  $('map-info').hidden = showCta;
   $('btn-start').hidden = S.riding;
+  $('btn-start').textContent = startLabel;
+  $('btn-resume').hidden = !(S.riding && S.paused);
+  $('btn-start2').hidden = S.riding;
+  $('btn-start2').textContent = startLabel;
   $('btn-pause').hidden = !S.riding;
   $('btn-stop').hidden = !S.riding;
   $('btn-pause').textContent = S.paused ? 'Hervat' : 'Pauze';
   $('btn-pause').classList.toggle('primary', S.paused);
-  $('btn-start').textContent = S.dist > 1 ? `Verder vanaf km ${nf1.format(S.dist / 1000)}` : 'Start rit';
   $('demo-box').classList.toggle('hidden', !S.demo);
+  updateRideStatus();
+}
+
+function updateRideStatus() {
+  const km = nf1.format(S.dist / 1000);
+  const togo = nf1.format((route.total - S.dist) / 1000);
+  $('ride-status').textContent = !S.riding ? `Je staat bij km ${km}. Nog ${togo} km naar het Drielandenpunt.`
+    : S.paused ? `Gepauzeerd bij km ${km}.`
+      : `Je rijdt · ${fmtTime(S.ride ? S.ride.active : 0)} · km ${km}`;
 }
 
 const zoneColor = f => (f < 0.56 ? '#6b7a8f' : f < 0.76 ? '#2f6fed' : f < 0.91 ? '#3fbf6f' : f < 1.06 ? '#e6c229' : f < 1.21 ? '#f39a2b' : '#e5484d');
@@ -527,7 +601,7 @@ function drawWorkoutChart() {
   const y = f => H - (f / (maxF * 1.05)) * H;
   for (const s of w.segments) {
     const f0 = s.free ? 0.5 : frac(s)('from'), f1 = s.free ? 0.5 : frac(s)('to');
-    ctx.fillStyle = s.free ? '#3a414c' : zoneColor((f0 + f1) / 2);
+    ctx.fillStyle = s.free ? '#d9d9d9' : zoneColor((f0 + f1) / 2);
     ctx.beginPath();
     ctx.moveTo(x(s.start), H);
     ctx.lineTo(x(s.start), y(f0));
@@ -537,9 +611,9 @@ function drawWorkoutChart() {
     ctx.fill();
   }
   const px = x(Math.min(S.wT, w.duration));
-  ctx.fillStyle = 'rgba(15,18,22,0.55)';
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
   ctx.fillRect(0, 0, px, H);
-  ctx.fillStyle = '#fff';
+  ctx.fillStyle = '#121212';
   ctx.fillRect(px - 1, 0, 2, H);
 }
 
@@ -571,6 +645,7 @@ function closeModal() { $('modal').classList.add('hidden'); }
 // ---------------- menu ----------------
 
 function openSheet() {
+  updateControls();
   fillSettings();
   renderProgress();
   renderRides();
@@ -677,12 +752,10 @@ function loadWorkout(w) {
   toast(`Workout geladen: ${w.name} (${fmtTime(w.duration)})`);
 }
 
-function setDeviceStatus(dev, dotId, textId, btnId) {
+function setDeviceStatus(dev, textId, btnId) {
   const s = dev.status;
   $(textId).textContent = dev.connected ? `${s} · ${dev.name}` : s;
   $(btnId).textContent = dev.connected || dev.wanted ? 'Ontkoppelen' : 'Verbinden';
-  $(dotId).classList.toggle('on', dev.connected);
-  $(dotId).classList.toggle('busy', !dev.connected && dev.wanted);
 }
 
 async function connectDevice(dev) {
@@ -700,8 +773,9 @@ async function connectDevice(dev) {
 
 function setupUI() {
   document.querySelectorAll('#view-seg button').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
-  $('zoom-in').addEventListener('click', () => { (S.view === 'old' ? old : modern).zoomBy(1); S.mapDirty = true; });
-  $('zoom-out').addEventListener('click', () => { (S.view === 'old' ? old : modern).zoomBy(-1); S.mapDirty = true; });
+  $('zoom-in').addEventListener('click', () => { activeMap().zoomBy(1); S.mapDirty = true; });
+  $('zoom-out').addEventListener('click', () => { activeMap().zoomBy(-1); S.mapDirty = true; });
+  $('btn-follow').addEventListener('click', () => { activeMap().setFollow(true); S.mapDirty = true; });
 
   // oude kaarten: jaar kiezen
   const slider = $('year-slider');
@@ -726,8 +800,10 @@ function setupUI() {
   $('year-next').addEventListener('click', () => setYearIdx(+slider.value + 1));
 
   $('btn-start').addEventListener('click', startRide);
-  $('btn-pause').addEventListener('click', togglePause);
-  $('btn-stop').addEventListener('click', stopRide);
+  $('btn-resume').addEventListener('click', togglePause);
+  $('btn-start2').addEventListener('click', () => { closeSheet(); startRide(); });
+  $('btn-pause').addEventListener('click', () => { togglePause(); closeSheet(); });
+  $('btn-stop').addEventListener('click', () => { closeSheet(); stopRide(); });
   $('btn-menu').addEventListener('click', openSheet);
   $('sheet-close').addEventListener('click', closeSheet);
   $('sheet').addEventListener('click', e => { if (e.target === $('sheet')) closeSheet(); });
@@ -739,8 +815,8 @@ function setupUI() {
     $('btn-hr').disabled = true;
   }
   applyTrainerSim();
-  const upTrainer = () => setDeviceStatus(trainer, 'dot-trainer', 'st-trainer', 'btn-trainer');
-  const upHr = () => setDeviceStatus(hrm, 'dot-hr', 'st-hr', 'btn-hr');
+  const upTrainer = () => setDeviceStatus(trainer, 'st-trainer', 'btn-trainer');
+  const upHr = () => setDeviceStatus(hrm, 'st-hr', 'btn-hr');
   trainer.addEventListener('status', () => {
     upTrainer();
     S.sentErg = S.sentGrade = null;

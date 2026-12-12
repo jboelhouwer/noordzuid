@@ -1,46 +1,63 @@
-// Kaarten: moderne kaart (MapLibre, navigatie- en noord-boven-weergave)
-// en historische kaarten van Topotijdreis (Kadaster, Leaflet in Rijksdriehoekstelsel).
+// Kaarten: moderne kaart (MapLibre, navigatieweergave schuin van achteren)
+// en historische kaarten van Topotijdreis (Kadaster, Leaflet in Rijksdriehoekstelsel, noorden boven).
+// Beide kaarten volgen de fietser. Sleep je de kaart zelf, dan stopt het volgen tot je op
+// "Volg mij" drukt of een halve minuut niets doet.
 
 /* global maplibregl, L */
 
-const RIDER_SVG = `<svg viewBox="0 0 44 44" width="44" height="44" aria-hidden="true">
-  <circle cx="22" cy="22" r="20" fill="#ff7a1a" fill-opacity="0.22"/>
-  <path d="M22 6 L34 35 L22 28 L10 35 Z" fill="#ff7a1a" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>
-</svg>`;
+import { Cyclist } from './cyclist.js';
+
+// Houdt bij of de gebruiker de kaart aanraakt of scrolt, zodat het volgen dan even pauzeert
+// en het slepen/zoomen niet wordt onderbroken.
+function trackPointer(owner, el) {
+  owner.pointerDown = false;
+  owner.holdUntil = 0;
+  el.addEventListener('pointerdown', () => { owner.pointerDown = true; owner.lastInteract = performance.now(); }, { capture: true });
+  const up = () => { if (owner.pointerDown) { owner.pointerDown = false; owner.holdUntil = performance.now() + 300; } };
+  window.addEventListener('pointerup', up, { capture: true });
+  window.addEventListener('pointercancel', up, { capture: true });
+  el.addEventListener('wheel', () => { owner.holdUntil = performance.now() + 450; owner.lastInteract = performance.now(); }, { capture: true, passive: true });
+}
+
+const busy = owner => owner.pointerDown || performance.now() < owner.holdUntil;
 
 export class ModernMap {
   constructor(el, route, start) {
     this.route = route;
-    this.mode = 'nav';
-    this.ready = false;
-    this.zoom = { nav: 16.8, north: 14.5 };
     this.el = el;
+    this.ready = false;
+    this.follow = true;
+    this.lastInteract = 0;
+    this.zoom = 16.8;
+    this.forceZoom = true;
     this.map = new maplibregl.Map({
       container: el,
-      style: 'https://tiles.openfreemap.org/styles/liberty',
+      style: 'https://tiles.openfreemap.org/styles/liberty', // gekleurde kaart
       center: [start.lon, start.lat],
-      zoom: this.zoom.nav,
+      zoom: this.zoom,
       pitch: 60,
       maxPitch: 70,
-      dragPan: false,
       dragRotate: false,
       keyboard: false,
       doubleClickZoom: false,
       pitchWithRotate: false,
       attributionControl: { compact: true },
     });
-    this.map.touchZoomRotate.disableRotation();
+    this.setZoomAround(true);
+    trackPointer(this, el);
     this.map.touchPitch && this.map.touchPitch.disable();
-    this.forceZoom = true;
-    this.map.on('zoomend', () => { if (!this.forceZoom) this.zoom[this.mode] = this.map.getZoom(); });
+    this.map.on('zoomend', () => { if (!this.forceZoom) this.zoom = this.map.getZoom(); });
+    this.map.on('dragstart', e => { if (e.originalEvent) this.setFollow(false); });
+    this.map.on('movestart', e => { if (e.originalEvent) this.lastInteract = performance.now(); });
     this.map.on('error', e => console.warn('Kaartfout', e && e.error));
 
-    const elm = document.createElement('div');
-    elm.className = 'rider';
-    elm.innerHTML = RIDER_SVG;
-    this.marker = new maplibregl.Marker({ element: elm, rotationAlignment: 'map', pitchAlignment: 'map' })
-      .setLngLat([start.lon, start.lat])
-      .addTo(this.map);
+    this.cyclist = new Cyclist('rear');
+    // rechtop op de kaart, met het wiel op je positie. De camera kijkt in je rijrichting,
+    // dus je ziet het poppetje altijd van achteren en hoeft het niet te draaien.
+    this.marker = new maplibregl.Marker({
+      element: this.cyclist.el, anchor: 'bottom', offset: [0, 4],
+      rotationAlignment: 'viewport', pitchAlignment: 'viewport',
+    }).setLngLat([start.lon, start.lat]).addTo(this.map);
 
     this.map.on('load', () => {
       this.map.addSource('route', {
@@ -51,20 +68,21 @@ export class ModernMap {
         type: 'geojson',
         data: { type: 'Feature', geometry: { type: 'LineString', coordinates: [] } },
       });
+      // stijl I: de route vooruit als dunne zwarte lijn met een witte rand, het gereden stuk dik en paars
       this.map.addLayer({
         id: 'route-casing', type: 'line', source: 'route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 4, 16, 12] },
+        paint: { 'line-color': '#ffffff', 'line-opacity': 0.9, 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 4, 16, 10] },
       });
       this.map.addLayer({
         id: 'route-line', type: 'line', source: 'route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#2f6fed', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 2.5, 16, 8] },
+        paint: { 'line-color': '#121212', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 1.5, 16, 4.5] },
       });
       this.map.addLayer({
         id: 'done-line', type: 'line', source: 'done',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#ff7a1a', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 2.5, 16, 8] },
+        paint: { 'line-color': '#5b3df5', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3, 16, 9] },
       });
       for (const wp of route.waypoints) {
         const m = document.createElement('div');
@@ -74,41 +92,65 @@ export class ModernMap {
       }
       this.ready = true;
       this.lastDone = -1;
+      // de kaart laadt soms pas na de eerste positie: teken het gereden stuk dan alsnog
+      if (this.lastDist != null) this.setDone(this.lastDist);
     });
   }
 
-  setMode(mode) {
-    this.mode = mode;
-    this.forceZoom = true;
+  setDone(dist) {
+    this.lastDone = dist;
+    this.map.getSource('done').setData({
+      type: 'Feature', geometry: { type: 'LineString', coordinates: this.route.coordsUntil(dist) },
+    });
   }
 
+  // tijdens volgen zoom je rond de fietser, anders rond je muis/vingers
+  setZoomAround(center) {
+    const opt = center ? { around: 'center' } : undefined;
+    this.map.scrollZoom.disable();
+    this.map.scrollZoom.enable(opt);
+    this.map.touchZoomRotate.disable();
+    this.map.touchZoomRotate.enable(opt);
+    this.map.touchZoomRotate.disableRotation();
+  }
+
+  setFollow(f) {
+    if (f === this.follow) return;
+    this.follow = f;
+    this.lastInteract = performance.now();
+    this.setZoomAround(f);
+  }
+
+  get bearing() { return this.map.getBearing(); }
+
   zoomBy(dz) {
-    this.zoom[this.mode] = Math.max(8, Math.min(19, this.map.getZoom() + dz));
-    this.forceZoom = true;
+    this.lastInteract = performance.now();
+    if (this.follow) {
+      this.zoom = Math.max(8, Math.min(19, this.map.getZoom() + dz));
+      this.forceZoom = true;
+    } else {
+      this.map.zoomTo(Math.max(8, Math.min(19, this.map.getZoom() + dz)), { duration: 250 });
+    }
   }
 
   resize() { this.map.resize(); }
 
   update(pos, heading, dist) {
-    const nav = this.mode === 'nav';
-    const h = this.el.clientHeight;
-    const cam = {
-      center: [pos.lon, pos.lat],
-      bearing: nav ? heading : 0,
-      pitch: nav ? 60 : 0,
-      padding: nav ? { top: Math.round(h * 0.42), bottom: 0, left: 0, right: 0 } : { top: 0, bottom: 0, left: 0, right: 0 },
-    };
-    if (this.forceZoom) cam.zoom = this.zoom[this.mode];
-    this.map.jumpTo(cam);
-    this.forceZoom = false;
-    this.marker.setLngLat([pos.lon, pos.lat]);
-    this.marker.setRotation(heading);
-    if (this.ready && Math.abs(dist - this.lastDone) > 15) {
-      this.lastDone = dist;
-      this.map.getSource('done').setData({
-        type: 'Feature', geometry: { type: 'LineString', coordinates: this.route.coordsUntil(dist) },
-      });
+    if (this.follow && !busy(this)) {
+      const h = this.el.clientHeight;
+      const cam = {
+        center: [pos.lon, pos.lat],
+        bearing: heading,
+        pitch: 60,
+        padding: { top: Math.round(h * 0.42), bottom: 0, left: 0, right: 0 },
+      };
+      if (this.forceZoom) cam.zoom = this.zoom;
+      this.map.jumpTo(cam);
+      this.forceZoom = false;
     }
+    this.marker.setLngLat([pos.lon, pos.lat]);
+    this.lastDist = dist;
+    if (this.ready && Math.abs(dist - this.lastDone) > 15) this.setDone(dist);
   }
 }
 
@@ -132,6 +174,8 @@ export class OldMap {
     this.route = route;
     this.el = el;
     this.zoom = 9;
+    this.follow = true;
+    this.lastInteract = 0;
     const res = [];
     for (let i = 0; i < 14; i++) res.push(3251.206502413005 / Math.pow(2, i));
     const crs = new L.Proj.CRS('EPSG:28992', RD_PROJ, {
@@ -142,27 +186,39 @@ export class OldMap {
       crs,
       center: [start.lat, start.lon],
       zoom: this.zoom,
-      minZoom: 3,
+      minZoom: 4,
       maxZoom: 13,
-      zoomControl: false,
-      dragging: false,
-      touchZoom: false,
+      zoomSnap: 0.25,          // tussenstappen, zodat zoomen rustig gaat
+      zoomDelta: 0.5,
+      wheelPxPerZoomLevel: 240, // meer scrollen nodig per zoomstap (trackpad!)
+      wheelDebounceTime: 80,
       scrollWheelZoom: 'center',
+      touchZoom: 'center',
+      dragging: true,
+      inertia: true,
       doubleClickZoom: false,
       boxZoom: false,
       keyboard: false,
       fadeAnimation: false,
       zoomAnimation: false,
+      zoomControl: false,
     });
     this.map.attributionControl.setPrefix(false);
+    trackPointer(this, el);
     this.map.on('zoomend', () => { this.zoom = this.map.getZoom(); });
+    this.map.on('dragstart', () => this.setFollow(false));
+    this.map.on('zoomstart movestart', () => { this.lastInteract = performance.now(); });
 
     const latlngs = route.coords.map(c => [c[1], c[0]]);
-    this.full = L.polyline(latlngs, { color: '#8b1e1e', weight: 4, opacity: 0.55, dashArray: '8 6' }).addTo(this.map);
-    this.done = L.polyline([], { color: '#c0392b', weight: 5, opacity: 0.95 }).addTo(this.map);
+    // witte rand eronder, zodat de zwarte lijn ook op de drukke oude kaarten zichtbaar blijft
+    this.casing = L.polyline(latlngs, { color: '#ffffff', weight: 8, opacity: 0.85, interactive: false }).addTo(this.map);
+    this.full = L.polyline(latlngs, { color: '#121212', weight: 3, opacity: 0.9, dashArray: '7 6', interactive: false }).addTo(this.map);
+    this.done = L.polyline([], { color: '#5b3df5', weight: 6, opacity: 0.95, interactive: false }).addTo(this.map);
+    this.cyclist = new Cyclist('top'); // van bovenaf, draait mee met je rijrichting
     this.marker = L.marker([start.lat, start.lon], {
-      icon: L.divIcon({ className: 'rider-old', html: `<div class="rot">${RIDER_SVG}</div>`, iconSize: [44, 44], iconAnchor: [22, 22] }),
+      icon: L.divIcon({ className: 'cyclist-old', html: this.cyclist.el, iconSize: [44, 59], iconAnchor: [22, 29] }),
       interactive: false,
+      zIndexOffset: 1000,
     }).addTo(this.map);
     for (const wp of route.waypoints) {
       L.marker([wp.lat, wp.lon], {
@@ -181,7 +237,7 @@ export class OldMap {
       {
         maxNativeZoom: 11,
         maxZoom: 13,
-        minZoom: 3,
+        minZoom: 4,
         keepBuffer: 4,
         attribution: 'Kaart: <a href="https://www.topotijdreis.nl" target="_blank" rel="noopener">Kadaster Topotijdreis</a>',
       },
@@ -189,18 +245,34 @@ export class OldMap {
     this.layer.bringToBack();
   }
 
+  setFollow(f) {
+    if (f === this.follow) return;
+    this.follow = f;
+    this.lastInteract = performance.now();
+    // tijdens volgen zoom je rond de fietser, anders rond je muis/vingers
+    this.map.options.scrollWheelZoom = f ? 'center' : true;
+    this.map.options.touchZoom = f ? 'center' : true;
+  }
+
+  get bearing() { return 0; }
+
   zoomBy(dz) {
-    this.zoom = Math.max(3, Math.min(13, Math.round(this.zoom + dz)));
+    this.lastInteract = performance.now();
+    this.zoom = Math.max(4, Math.min(13, this.map.getZoom() + dz * 0.5));
     this.map.setZoom(this.zoom, { animate: false });
   }
 
   resize() { this.map.invalidateSize(false); }
 
   update(pos, heading, dist) {
-    this.map.setView([pos.lat, pos.lon], this.zoom, { animate: false });
+    if (this.follow && !busy(this)) {
+      // offsetY: zoveel pixels onder het midden staat de fietser (vrij van de kaartjes bovenin)
+      const z = this.zoom;
+      const p = this.map.project([pos.lat, pos.lon], z).subtract([0, this.offsetY || 0]);
+      this.map.setView(this.map.unproject(p, z), z, { animate: false });
+    }
     this.marker.setLatLng([pos.lat, pos.lon]);
-    const rot = this.marker.getElement() && this.marker.getElement().querySelector('.rot');
-    if (rot) rot.style.transform = `rotate(${heading}deg)`;
+    this.cyclist.setRotation(heading);
     if (Math.abs(dist - this.lastDone) > 25) {
       this.lastDone = dist;
       this.done.setLatLngs(this.route.coordsUntil(dist).map(c => [c[1], c[0]]));
