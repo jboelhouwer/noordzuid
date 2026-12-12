@@ -53,11 +53,12 @@ async function init() {
   S.dist = route.clamp(store.getProgress().dist || 0);
   resetMilestones();
   S.heading = route.heading(S.dist);
-  modern = new ModernMap($('map-modern'), route, route.at(S.dist));
+  modern = new ModernMap($('map-modern'), route, route.at(S.dist), { overview: true, padding: overviewPadding });
   profile = new Profile($('profile'), route);
   buildRouteProgress();
   setupUI();
   setView(settings.view || 'nav');
+  syncOverview();
   checkUnfinishedRide();
   setInterval(tick, 100);
   setInterval(updateStats, 250);
@@ -85,7 +86,7 @@ function setView(v) {
   $('map-modern').classList.toggle('hidden', isOld);
   $('year-box').classList.toggle('hidden', !isOld);
   if (isOld) {
-    if (!old) old = new OldMap($('map-old'), route, route.at(S.dist), settings.oldYear);
+    if (!old) old = new OldMap($('map-old'), route, route.at(S.dist), settings.oldYear, { overview: !S.riding, padding: overviewPadding });
     else old.resize();
   } else {
     modern.resize();
@@ -94,6 +95,29 @@ function setView(v) {
 }
 
 const activeMap = () => (S.view === 'old' ? old : modern);
+
+// Overzicht (hele route van boven) zolang je niet fietst; tijdens een rit volgt de kaart jou.
+function syncOverview() {
+  const on = !S.riding;
+  modern.setOverview(on);
+  old && old.setOverview(on);
+  const btn = $('btn-follow');
+  btn.classList.toggle('ov', on);
+  btn.setAttribute('aria-label', on ? 'Toon de hele route' : 'Volg mij');
+  btn.title = on ? 'Hele route' : 'Volg mij';
+  S.mapDirty = true;
+}
+
+// vrije ruimte op de kaart voor het overzicht: onder de knoppen bovenin en boven de knoppen onderin
+function overviewPadding() {
+  const stage = $('stage').getBoundingClientRect();
+  const stack = $('top-stack').getBoundingClientRect();
+  const top = Math.max($('topbar').getBoundingClientRect().bottom, stack.height ? stack.bottom : 0) - stage.top;
+  const bottom = stage.bottom - $('map-bottom').getBoundingClientRect().top;
+  const side = Math.max(24, Math.round(stage.width * 0.08));
+  // bovenin extra ruimte voor het vlaggetje van de Noordkaap, dat boven het beginpunt staat
+  return { top: Math.round(top + 40), bottom: Math.round(bottom + 18), left: side, right: side };
+}
 
 const FOLLOW_RESUME_MS = 30000; // na een halve minuut niets doen gaat de kaart je weer volgen
 let lastFrame = 0, lastAnim = 0, lastDrawnD = -1;
@@ -104,7 +128,7 @@ function frame(now) {
   if (!map) return;
   animateRider(map, now);
 
-  if (!map.follow && now - map.lastInteract > FOLLOW_RESUME_MS) {
+  if (S.riding && !map.follow && now - map.lastInteract > FOLLOW_RESUME_MS) {
     map.setFollow(true);
     S.mapDirty = true;
   }
@@ -284,6 +308,7 @@ function startRide() {
   resetMilestones();
   requestWakeLock();
   updateControls();
+  syncOverview();
   persist();
   toast(S.workout ? `Workout "${S.workout.name}" gestart` : 'Goede rit! 🚴');
 }
@@ -339,6 +364,7 @@ function endRide(finished) {
   releaseWakeLock();
   store.setProgress(S.dist);
   updateControls();
+  syncOverview();
   if (r.samples.length < 10) {
     store.setCurrentRide(null);
     showModal('Rit gestopt', '<p class="muted">Deze rit was te kort om op te slaan.</p>', [{ label: 'Oké', cls: 'primary', onClick: closeModal }]);
@@ -374,7 +400,7 @@ function checkUnfinishedRide() {
           S.ride = cur; S.dist = cur.endDist; S.riding = true; S.paused = true;
           resetMilestones();
           updateControls();
-          S.mapDirty = true;
+          syncOverview();
           toast('Druk op Hervat als je trainer verbonden is');
         },
       },

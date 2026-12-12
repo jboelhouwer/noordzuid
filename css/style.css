@@ -32,7 +32,10 @@ button, input, select { font: inherit; color: inherit; }
 
 .cyclist { pointer-events: none; }
 .cyclist.rear { width: 44px; height: 69px; }
-.cyclist.top { width: 44px; height: 59px; }
+.cyclist.rear svg { transform-origin: 50% 100%; transition: transform .4s ease; }
+.overview .cyclist.rear svg { transform: scale(.68); } /* in het overzicht wat kleiner, zodat je de route ziet */
+.cyclist.top { width: 44px; height: 59px; transition: transform .4s ease; }
+.overview .cyclist.top { transform: scale(.7); }
 .cyclist svg { display: block; width: 100%; height: 100%; overflow: visible; transform-origin: 50% 50%; }
 .cyclist-old { background: none; border: none; }
 
@@ -56,6 +59,8 @@ button, input, select { font: inherit; color: inherit; }
 .icon-btn.round { width: 45px; height: 45px; border-radius: 50%; box-shadow: var(--shadow); }
 .icon-btn.small { width: 30px; height: 30px; font-size: 17px; background: var(--light); border-radius: 50%; }
 .icon-btn.follow { color: var(--accent); }
+.icon-btn.follow .i-route, .icon-btn.follow.ov .i-me { display: none; }
+.icon-btn.follow.ov .i-route { display: block; }
 .icon-btn:active { transform: scale(.96); }
 
 
@@ -136,6 +141,23 @@ button, input, select { font: inherit; color: inherit; }
   #panel { padding: calc(20px + env(safe-area-inset-top)) 22px 18px; justify-content: center; gap: 16px; overflow: auto; }
   .big-stat b { font-size: clamp(40px, 5.4vw, 64px); }
   #profile { height: 48px; }
+  #top-stack { right: auto; width: min(460px, calc(100% - 28px)); }
+}
+
+/* breed scherm (desktop, tablet liggend): de kaart over de hele breedte, de cijfers in één balk onderin.
+   Links vermogen en snelheid, in het midden de zes kleinere waarden, rechts de voortgang en het hoogteprofiel.
+   Telefoons liggend (lager dan 480 px) houden het paneel rechts. */
+@media (min-width: 900px) and (min-height: 480px) {
+  #app { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+  #panel { display: grid; grid-template-columns: minmax(330px, auto) minmax(280px, 380px) minmax(220px, 1fr); grid-template-rows: auto auto;
+    column-gap: clamp(28px, 3.2vw, 48px); row-gap: 14px; align-items: center; justify-content: stretch;
+    padding: 22px 28px calc(20px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); overflow: visible; }
+  #main-stats { grid-column: 1; grid-row: 1 / span 2; }
+  #stats { grid-column: 2; grid-row: 1 / span 2; }
+  #route-progress { grid-column: 3; grid-row: 1; align-self: end; }
+  #profile { grid-column: 3; grid-row: 2; align-self: start; height: 44px; }
+  .big-stat { min-width: 140px; } /* vaste breedte: de kolommen ernaast schuiven niet mee als de getallen veranderen */
+  .big-stat b { font-size: 52px; }
   #top-stack { right: auto; width: min(460px, calc(100% - 28px)); }
 }
 

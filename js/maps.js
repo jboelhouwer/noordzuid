@@ -1,7 +1,11 @@
 // Kaarten: moderne kaart (MapLibre, navigatieweergave schuin van achteren)
 // en historische kaarten van Topotijdreis (Kadaster, Leaflet in Rijksdriehoekstelsel, noorden boven).
-// Beide kaarten volgen de fietser. Sleep je de kaart zelf, dan stopt het volgen tot je op
-// "Volg mij" drukt of een halve minuut niets doet.
+// Zolang je niet fietst, tonen beide kaarten het overzicht: de hele route recht van boven, met het
+// gereden stuk in paars. Tijdens een rit volgen ze de fietser. Sleep je de kaart zelf, dan stopt het
+// volgen tot je op de knop rechtsonder drukt (of, tijdens een rit, een halve minuut niets doet).
+//
+// opts.overview: met het overzicht beginnen; opts.padding(): vrije ruimte rond de route in het overzicht
+// (zodat de knoppen boven- en onderin de route niet bedekken).
 
 /* global maplibregl, L */
 
@@ -21,21 +25,37 @@ function trackPointer(owner, el) {
 
 const busy = owner => owner.pointerDown || performance.now() < owner.holdUntil;
 
+const NO_PADDING = { top: 0, bottom: 0, left: 0, right: 0 };
+
+function routeBounds(coords) {
+  let w = 180, s = 90, e = -180, n = -90;
+  for (const [lon, lat] of coords) {
+    if (lon < w) w = lon; if (lon > e) e = lon;
+    if (lat < s) s = lat; if (lat > n) n = lat;
+  }
+  return [[w, s], [e, n]];
+}
+
 export class ModernMap {
-  constructor(el, route, start) {
+  constructor(el, route, start, opts = {}) {
     this.route = route;
     this.el = el;
     this.ready = false;
     this.follow = true;
     this.lastInteract = 0;
-    this.zoom = 16.8;
+    this.zoom = 16.8; // zoom tijdens het volgen
     this.forceZoom = true;
+    this.overview = opts.overview !== false;
+    this.fitPending = this.overview; // nog eens passend maken zodra alles op zijn plek staat
+    this.padding = opts.padding || (() => ({ top: 40, bottom: 40, left: 40, right: 40 }));
+    this.bounds = routeBounds(route.coords);
     this.map = new maplibregl.Map({
       container: el,
       style: 'https://tiles.openfreemap.org/styles/liberty', // gekleurde kaart
-      center: [start.lon, start.lat],
-      zoom: this.zoom,
-      pitch: 60,
+      ...(this.overview
+        ? { bounds: this.bounds, fitBoundsOptions: { padding: this.padding() } }
+        : { center: [start.lon, start.lat], zoom: this.zoom }),
+      pitch: this.overview ? 0 : 60,
       maxPitch: 70,
       dragRotate: false,
       keyboard: false,
@@ -43,10 +63,12 @@ export class ModernMap {
       pitchWithRotate: false,
       attributionControl: { compact: true },
     });
-    this.setZoomAround(true);
+    this.setZoomAround(!this.overview);
+    el.classList.toggle('overview', this.overview);
     trackPointer(this, el);
     this.map.touchPitch && this.map.touchPitch.disable();
-    this.map.on('zoomend', () => { if (!this.forceZoom) this.zoom = this.map.getZoom(); });
+    // onthoud alleen de zoom van het volgen, niet die van het overzicht
+    this.map.on('zoomend', () => { if (!this.forceZoom && !this.overview) this.zoom = this.map.getZoom(); });
     this.map.on('dragstart', e => { if (e.originalEvent) this.setFollow(false); });
     this.map.on('movestart', e => { if (e.originalEvent) this.lastInteract = performance.now(); });
     this.map.on('error', e => console.warn('Kaartfout', e && e.error));
@@ -82,7 +104,7 @@ export class ModernMap {
       this.map.addLayer({
         id: 'done-line', type: 'line', source: 'done',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#5b3df5', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3, 16, 9] },
+        paint: { 'line-color': '#5b3df5', 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 8, 3, 16, 9] },
       });
       for (const wp of route.waypoints) {
         const m = document.createElement('div');
@@ -118,35 +140,75 @@ export class ModernMap {
     if (f === this.follow) return;
     this.follow = f;
     this.lastInteract = performance.now();
-    this.setZoomAround(f);
+    this.setZoomAround(f && !this.overview);
+    if (f && this.overview) this.fitPending = 'animate'; // terug naar de hele route
+  }
+
+  // aan: de hele route recht van boven. Uit: inzoomen naar de fietser en meekijken in je rijrichting.
+  setOverview(on) {
+    const changed = on !== this.overview;
+    this.overview = on;
+    this.follow = true;
+    this.el.classList.toggle('overview', on);
+    this.setZoomAround(!on);
+    if (on) this.fitPending = this.fitPending || true;
+    else if (changed) this.flyPending = true;
+  }
+
+  fitRoute(animate) {
+    if (!this.el.clientHeight) return false; // verborgen kaart: later, bij het tonen
+    if (this.map.getPitch() !== 0 || this.map.getBearing() !== 0) {
+      this.map.jumpTo({ pitch: 0, bearing: 0, padding: NO_PADDING });
+    }
+    this.map.setPadding(NO_PADDING);
+    this.map.fitBounds(this.bounds, { padding: this.padding(), duration: animate ? 900 : 0 });
+    return true;
   }
 
   get bearing() { return this.map.getBearing(); }
 
   zoomBy(dz) {
     this.lastInteract = performance.now();
+    if (this.overview) this.setFollow(false);
     if (this.follow) {
       this.zoom = Math.max(8, Math.min(19, this.map.getZoom() + dz));
       this.forceZoom = true;
     } else {
-      this.map.zoomTo(Math.max(8, Math.min(19, this.map.getZoom() + dz)), { duration: 250 });
+      const min = this.overview ? 4 : 8; // in het overzicht mag je verder uitzoomen
+      this.map.zoomTo(Math.max(min, Math.min(19, this.map.getZoom() + dz)), { duration: 250 });
     }
   }
 
-  resize() { this.map.resize(); }
+  resize() {
+    this.map.resize();
+    if (this.overview && this.follow) this.fitPending = this.fitPending || true;
+  }
 
   update(pos, heading, dist) {
     if (this.follow && !busy(this)) {
       const h = this.el.clientHeight;
-      const cam = {
-        center: [pos.lon, pos.lat],
-        bearing: heading,
-        pitch: 60,
-        padding: { top: Math.round(h * 0.42), bottom: 0, left: 0, right: 0 },
-      };
-      if (this.forceZoom) cam.zoom = this.zoom;
-      this.map.jumpTo(cam);
-      this.forceZoom = false;
+      if (this.overview) {
+        if (this.fitPending && this.fitRoute(this.fitPending === 'animate')) this.fitPending = false;
+      } else {
+        const cam = {
+          center: [pos.lon, pos.lat],
+          bearing: heading,
+          pitch: 60,
+          padding: { top: Math.round(h * 0.42), bottom: 0, left: 0, right: 0 },
+        };
+        if (this.flyPending && h) {
+          // van het overzicht rustig inzoomen naar de fietser
+          this.flyPending = false;
+          const duration = 2400;
+          this.map.flyTo({ ...cam, zoom: this.zoom, duration, essential: true });
+          this.holdUntil = performance.now() + duration + 60;
+        } else {
+          if (this.forceZoom || this.flyPending) cam.zoom = this.zoom;
+          this.flyPending = false;
+          this.map.jumpTo(cam);
+        }
+        this.forceZoom = false;
+      }
     }
     this.marker.setLngLat([pos.lon, pos.lat]);
     this.lastDist = dist;
@@ -170,12 +232,16 @@ const RD_PROJ = '+proj=sterea +lat_0=52.15616055555555 +lon_0=5.38763888888889 +
   '+towgs84=565.417,50.3319,465.552,-0.398957,0.343988,-1.8774,4.0725 +units=m +no_defs';
 
 export class OldMap {
-  constructor(el, route, start, year) {
+  constructor(el, route, start, year, opts = {}) {
     this.route = route;
     this.el = el;
-    this.zoom = 9;
+    this.zoom = 9; // zoom tijdens het volgen
     this.follow = true;
     this.lastInteract = 0;
+    this.overview = opts.overview !== false;
+    this.fitPending = this.overview;
+    this.padding = opts.padding || (() => ({ top: 40, bottom: 40, left: 40, right: 40 }));
+    el.classList.toggle('overview', this.overview);
     const res = [];
     for (let i = 0; i < 14; i++) res.push(3251.206502413005 / Math.pow(2, i));
     const crs = new L.Proj.CRS('EPSG:28992', RD_PROJ, {
@@ -186,7 +252,7 @@ export class OldMap {
       crs,
       center: [start.lat, start.lon],
       zoom: this.zoom,
-      minZoom: 4,
+      minZoom: 1, // klein genoeg om de hele route te zien
       maxZoom: 13,
       zoomSnap: 0.25,          // tussenstappen, zodat zoomen rustig gaat
       zoomDelta: 0.5,
@@ -205,7 +271,7 @@ export class OldMap {
     });
     this.map.attributionControl.setPrefix(false);
     trackPointer(this, el);
-    this.map.on('zoomend', () => { this.zoom = this.map.getZoom(); });
+    this.map.on('zoomend', () => { if (!this.overview) this.zoom = this.map.getZoom(); });
     this.map.on('dragstart', () => this.setFollow(false));
     this.map.on('zoomstart movestart', () => { this.lastInteract = performance.now(); });
 
@@ -226,6 +292,7 @@ export class OldMap {
         interactive: false,
       }).addTo(this.map);
     }
+    if (this.overview && this.fitRoute()) this.fitPending = false;
     this.setYear(year);
     this.lastDone = -1;
   }
@@ -237,7 +304,7 @@ export class OldMap {
       {
         maxNativeZoom: 11,
         maxZoom: 13,
-        minZoom: 4,
+        minZoom: 1,
         keepBuffer: 4,
         attribution: 'Kaart: <a href="https://www.topotijdreis.nl" target="_blank" rel="noopener">Kadaster Topotijdreis</a>',
       },
@@ -250,22 +317,52 @@ export class OldMap {
     this.follow = f;
     this.lastInteract = performance.now();
     // tijdens volgen zoom je rond de fietser, anders rond je muis/vingers
-    this.map.options.scrollWheelZoom = f ? 'center' : true;
-    this.map.options.touchZoom = f ? 'center' : true;
+    this.setZoomAround();
+    if (f && this.overview) this.fitPending = true; // terug naar de hele route
+  }
+
+  setZoomAround() {
+    const c = this.follow && !this.overview;
+    this.map.options.scrollWheelZoom = c ? 'center' : true;
+    this.map.options.touchZoom = c ? 'center' : true;
+  }
+
+  setOverview(on) {
+    this.overview = on;
+    this.follow = true;
+    this.el.classList.toggle('overview', on);
+    this.setZoomAround();
+    if (on) this.fitPending = true;
+  }
+
+  fitRoute() {
+    if (!this.el.clientHeight) return false; // verborgen kaart: later, bij het tonen
+    const p = this.padding();
+    this.map.fitBounds(this.full.getBounds(), {
+      paddingTopLeft: [p.left, p.top], paddingBottomRight: [p.right, p.bottom], animate: false,
+    });
+    return true;
   }
 
   get bearing() { return 0; }
 
   zoomBy(dz) {
     this.lastInteract = performance.now();
-    this.zoom = Math.max(4, Math.min(13, this.map.getZoom() + dz * 0.5));
-    this.map.setZoom(this.zoom, { animate: false });
+    const z = Math.max(1, Math.min(13, this.map.getZoom() + dz * 0.5));
+    if (this.overview) this.setFollow(false);
+    else this.zoom = Math.max(4, z);
+    this.map.setZoom(this.overview ? z : this.zoom, { animate: false });
   }
 
-  resize() { this.map.invalidateSize(false); }
+  resize() {
+    this.map.invalidateSize(false);
+    if (this.overview && this.follow) this.fitPending = true;
+  }
 
   update(pos, heading, dist) {
-    if (this.follow && !busy(this)) {
+    if (this.follow && !busy(this) && this.overview) {
+      if (this.fitPending && this.fitRoute()) this.fitPending = false;
+    } else if (this.follow && !busy(this)) {
       // offsetY: zoveel pixels onder het midden staat de fietser (vrij van de kaartjes bovenin)
       const z = this.zoom;
       const p = this.map.project([pos.lat, pos.lon], z).subtract([0, this.offsetY || 0]);
