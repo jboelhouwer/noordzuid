@@ -103,7 +103,8 @@ export class ModernMap {
       });
       this.map.addSource('done', { type: 'geojson', data: lineOf([]) });
       this.map.addSource('done-tail', { type: 'geojson', data: lineOf([]) });
-      // stijl I: de route vooruit als dunne zwarte lijn met een witte rand, het gereden stuk dik en paars
+      // stijl I, net als op de oude kaart: de route vooruit als zwarte stippellijn met een witte rand,
+      // het gereden stuk dik en paars
       this.map.addLayer({
         id: 'route-casing', type: 'line', source: 'route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
@@ -112,7 +113,11 @@ export class ModernMap {
       this.map.addLayer({
         id: 'route-line', type: 'line', source: 'route',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#121212', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 1.5, 16, 4.5] },
+        paint: {
+          'line-color': '#121212', 'line-opacity': 0.9,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 6, 2, 12, 2.5, 16, 4.5],
+          'line-dasharray': [2.4, 2.2], // in lijndiktes; met de ronde uiteinden lijkt het op de streepjes van de oude kaart
+        },
       });
       const donePaint = { 'line-color': '#5b3df5', 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 8, 3, 16, 9] };
       for (const [id, source] of [['done-line', 'done'], ['done-tail', 'done-tail']]) {
