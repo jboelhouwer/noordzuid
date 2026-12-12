@@ -140,6 +140,7 @@ button, input, select { font: inherit; color: inherit; }
   #panel { padding: calc(20px + env(safe-area-inset-top)) 22px 18px; justify-content: center; gap: 16px; overflow: auto; }
   .big-stat b { font-size: clamp(40px, 5.4vw, 64px); }
   #profile, #wo-profile { height: 48px; }
+  #stats { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1fr); } /* middelste kolom iets breder, zodat 'Hoogtemeters' past */
   #top-stack { right: auto; width: min(460px, calc(100% - 28px)); }
 }
 

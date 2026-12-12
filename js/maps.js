@@ -27,6 +27,21 @@ const busy = owner => owner.pointerDown || performance.now() < owner.holdUntil;
 
 const NO_PADDING = { top: 0, bottom: 0, left: 0, right: 0 };
 
+// Het gereden stuk (paars) bestaat uit twee lijnen: het lange stuk tot de laatste hele DONE_STEP meter,
+// dat zelden ververst hoeft te worden, en een kort staartje tot precies waar je nu bent. Dat staartje
+// groeit elk beeldje mee, zodat de lijn vloeiend achter het poppetje aan komt in plaats van in sprongen.
+const DONE_STEP = 200;
+const doneBase = dist => Math.max(0, Math.floor(dist / DONE_STEP) * DONE_STEP);
+const lineOf = coordinates => ({ type: 'Feature', geometry: { type: 'LineString', coordinates } });
+// stukje route van a tot b ([lon, lat]), met precies op a en b een punt
+function coordsBetween(route, a, b) {
+  const pa = route.at(a), pb = route.at(Math.max(a, b));
+  const out = [[pa.lon, pa.lat]];
+  for (let k = pa.i + 1; k <= pb.i; k++) out.push(route.coords[k]);
+  out.push([pb.lon, pb.lat]);
+  return out;
+}
+
 function routeBounds(coords) {
   let w = 180, s = 90, e = -180, n = -90;
   for (const [lon, lat] of coords) {
@@ -86,10 +101,8 @@ export class ModernMap {
         type: 'geojson',
         data: { type: 'Feature', geometry: { type: 'LineString', coordinates: route.coords } },
       });
-      this.map.addSource('done', {
-        type: 'geojson',
-        data: { type: 'Feature', geometry: { type: 'LineString', coordinates: [] } },
-      });
+      this.map.addSource('done', { type: 'geojson', data: lineOf([]) });
+      this.map.addSource('done-tail', { type: 'geojson', data: lineOf([]) });
       // stijl I: de route vooruit als dunne zwarte lijn met een witte rand, het gereden stuk dik en paars
       this.map.addLayer({
         id: 'route-casing', type: 'line', source: 'route',
@@ -101,11 +114,10 @@ export class ModernMap {
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': '#121212', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 1.5, 16, 4.5] },
       });
-      this.map.addLayer({
-        id: 'done-line', type: 'line', source: 'done',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#5b3df5', 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 8, 3, 16, 9] },
-      });
+      const donePaint = { 'line-color': '#5b3df5', 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 8, 3, 16, 9] };
+      for (const [id, source] of [['done-line', 'done'], ['done-tail', 'done-tail']]) {
+        this.map.addLayer({ id, type: 'line', source, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: donePaint });
+      }
       for (const wp of route.waypoints) {
         const m = document.createElement('div');
         m.className = 'wp-marker';
@@ -113,17 +125,23 @@ export class ModernMap {
         new maplibregl.Marker({ element: m, anchor: 'bottom' }).setLngLat([wp.lon, wp.lat]).addTo(this.map);
       }
       this.ready = true;
-      this.lastDone = -1;
+      this.doneBase = -1;
+      this.lastTail = -1;
       // de kaart laadt soms pas na de eerste positie: teken het gereden stuk dan alsnog
       if (this.lastDist != null) this.setDone(this.lastDist);
     });
   }
 
   setDone(dist) {
-    this.lastDone = dist;
-    this.map.getSource('done').setData({
-      type: 'Feature', geometry: { type: 'LineString', coordinates: this.route.coordsUntil(dist) },
-    });
+    const base = doneBase(dist);
+    if (base !== this.doneBase) {
+      this.doneBase = base;
+      this.map.getSource('done').setData(lineOf(this.route.coordsUntil(base)));
+    }
+    if (Math.abs(dist - this.lastTail) > 0.3) {
+      this.lastTail = dist;
+      this.map.getSource('done-tail').setData(lineOf(coordsBetween(this.route, base, dist)));
+    }
   }
 
   // tijdens volgen zoom je rond de fietser, anders rond je muis/vingers
@@ -212,7 +230,7 @@ export class ModernMap {
     }
     this.marker.setLngLat([pos.lon, pos.lat]);
     this.lastDist = dist;
-    if (this.ready && Math.abs(dist - this.lastDone) > 15) this.setDone(dist);
+    if (this.ready) this.setDone(dist);
   }
 }
 
@@ -279,7 +297,9 @@ export class OldMap {
     // witte rand eronder, zodat de zwarte lijn ook op de drukke oude kaarten zichtbaar blijft
     this.casing = L.polyline(latlngs, { color: '#ffffff', weight: 8, opacity: 0.85, interactive: false }).addTo(this.map);
     this.full = L.polyline(latlngs, { color: '#121212', weight: 3, opacity: 0.9, dashArray: '7 6', interactive: false }).addTo(this.map);
-    this.done = L.polyline([], { color: '#5b3df5', weight: 6, opacity: 0.95, interactive: false }).addTo(this.map);
+    const doneStyle = { color: '#5b3df5', weight: 6, opacity: 0.95, interactive: false };
+    this.done = L.polyline([], doneStyle).addTo(this.map);
+    this.doneTail = L.polyline([], doneStyle).addTo(this.map);
     this.cyclist = new Cyclist('top'); // van bovenaf, draait mee met je rijrichting
     this.marker = L.marker([start.lat, start.lon], {
       icon: L.divIcon({ className: 'cyclist-old', html: this.cyclist.el, iconSize: [44, 59], iconAnchor: [22, 29] }),
@@ -294,7 +314,8 @@ export class OldMap {
     }
     if (this.overview && this.fitRoute()) this.fitPending = false;
     this.setYear(year);
-    this.lastDone = -1;
+    this.doneBase = -1;
+    this.lastTail = -1;
   }
 
   setYear(year) {
@@ -370,9 +391,16 @@ export class OldMap {
     }
     this.marker.setLatLng([pos.lat, pos.lon]);
     this.cyclist.setRotation(heading);
-    if (Math.abs(dist - this.lastDone) > 25) {
-      this.lastDone = dist;
-      this.done.setLatLngs(this.route.coordsUntil(dist).map(c => [c[1], c[0]]));
+    // net als op de moderne kaart: het lange stuk per DONE_STEP meter, het staartje elke keer
+    const base = doneBase(dist);
+    const toLatLng = c => [c[1], c[0]];
+    if (base !== this.doneBase) {
+      this.doneBase = base;
+      this.done.setLatLngs(this.route.coordsUntil(base).map(toLatLng));
+    }
+    if (Math.abs(dist - this.lastTail) > 0.5) {
+      this.lastTail = dist;
+      this.doneTail.setLatLngs(coordsBetween(this.route, base, dist).map(toLatLng));
     }
   }
 }
