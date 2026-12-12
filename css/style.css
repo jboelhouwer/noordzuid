@@ -95,6 +95,10 @@ button, input, select { font: inherit; color: inherit; }
 .chip { background: var(--chip); padding: 6px 10px; font-size: 14px; color: var(--muted); white-space: nowrap; }
 .chip.strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 #next-wp:empty { display: none; }
+#wind-chip { display: flex; align-items: center; gap: 5px; color: var(--text); }
+#wind-chip[hidden] { display: none; }
+#wind-arrow { width: 15px; height: 15px; fill: none; stroke: var(--accent); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round;
+  transform-origin: 50% 50%; transition: transform .6s ease; }
 #zoom-box { display: flex; gap: 4px; flex-shrink: 0; }
 #demo-box { align-self: flex-start; width: min(260px, 100%); background: var(--chip); padding: 8px 12px; font-size: 13px; color: var(--muted); box-shadow: var(--shadow); }
 #demo-box input { width: 100%; accent-color: var(--accent); }

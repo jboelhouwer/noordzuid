@@ -8,6 +8,7 @@ import { buildFit } from './fit.js';
 import { ModernMap, OldMap, OLD_YEARS, yearLabel } from './maps.js';
 import { Profile } from './profile.js';
 import { WorkoutChart } from './wochart.js';
+import { Wind, windGrade } from './wind.js';
 import * as store from './storage.js';
 
 const $ = id => document.getElementById(id);
@@ -28,8 +29,9 @@ let route, modern, old, profile, woChart;
 const trainer = new Trainer();
 const hrm = new HeartRateMonitor();
 
+const wind = new Wind();
 const S = {
-  dist: 0, v: 0, heading: 0, grade: 0,
+  dist: 0, v: 0, heading: 0, grade: 0, head: 0,
   riding: false, paused: false, ride: null,
   P: 0, cad: 0, hr: 0,
   tr: { power: 0, powerTs: -1e9, cad: 0, cadTs: -1e9 },
@@ -204,7 +206,7 @@ function tick() {
     while (rem > 1e-6) {
       const h = Math.min(0.1, rem);
       rem -= h;
-      S.v = speedStep(S.v, S.P, route.grade(S.dist), h, pp);
+      S.v = speedStep(S.v, S.P, route.grade(S.dist), h, pp, S.head);
       const e0 = route.eleAt(S.dist);
       S.dist = route.clamp(S.dist + S.v * h);
       const e1 = route.eleAt(S.dist);
@@ -223,6 +225,7 @@ function tick() {
     if (S.dist >= route.total - 0.5) finishRoute();
   }
   S.grade = route.grade(S.dist);
+  S.head = wind.headwind(route.heading(S.dist), settings.wind / 100);
   controlTrainer(now);
   if (S.riding && now - S.lastSave > 30000) persist();
 }
@@ -257,7 +260,9 @@ function controlTrainer(now) {
       S.sentGrade = null;
     }
   } else {
-    const g = Math.round(route.grade(S.dist + 5) * (settings.difficulty / 100) * 10) / 10;
+    // helling van de route plus de wind, omgerekend naar een extra helling
+    const wg = windGrade(Math.max(S.v, 3), S.head, physParams(settings));
+    const g = Math.round((route.grade(S.dist + 5) * (settings.difficulty / 100) + wg) * 10) / 10;
     if (S.sentGrade == null || Math.abs(g - S.sentGrade) >= 0.1 || now - S.sentGradeAt > 15000) {
       trainer.setGrade(g);
       S.sentGrade = g;
@@ -502,7 +507,27 @@ window.addEventListener('pagehide', () => route && persist());
 // ---------------- scherm bijwerken ----------------
 
 let statCount = 0;
+// windchip onderin de kaart: pijltje in de richting waar de wind heen waait, en of hij tegen of mee staat
+function updateWind() {
+  wind.maybeFetch(route, S.dist);
+  const chip = $('wind-chip');
+  const show = settings.wind > 0 && wind.ok;
+  chip.hidden = !show;
+  if (!show) return;
+  const heading = route.heading(S.dist);
+  const bearing = S.view === 'nav' && modern.map ? modern.map.getBearing() : 0;
+  // draai de kortste kant op, zodat het pijltje niet een rondje maakt als het over noord gaat
+  const want = wind.from + 180 - bearing;
+  const prev = S.windRot ?? want;
+  S.windRot = prev + ((((want - prev) % 360) + 540) % 360) - 180;
+  $('wind-arrow').style.transform = `rotate(${Math.round(S.windRot)}deg)`;
+  const kmh = Math.round(wind.speed * 3.6);
+  $('wind-text').textContent = kmh < 2 ? 'Windstil' : `${wind.kind(heading)} ${kmh} km/u`;
+  chip.title = `Wind uit ${Math.round(wind.from)}°, ${kmh} km/u (vlagen ${Math.round(wind.gusts * 3.6)} km/u)`;
+}
+
 function updateStats() {
+  updateWind();
   if (!route) return;
   statCount++;
   const r = S.ride;
@@ -663,6 +688,7 @@ function fillSettings() {
   $('set-bike').value = settings.bikeKg;
   $('set-ftp').value = settings.ftp;
   $('set-diff').value = settings.difficulty;
+  $('set-wind').value = String(settings.wind);
   $('set-cda').value = settings.cda.toFixed(2);
   $('set-crr').value = String(settings.crr);
   $('set-key').value = settings.intervalsKey;
@@ -680,6 +706,7 @@ function saveSettings() {
     bikeKg: num('set-bike', 3, 30, settings.bikeKg),
     ftp: Math.round(num('set-ftp', 50, 600, settings.ftp)),
     difficulty: Math.round(num('set-diff', 0, 150, settings.difficulty)),
+    wind: parseInt($('set-wind').value, 10) || 0,
     cda: parseFloat($('set-cda').value),
     crr: parseFloat($('set-crr').value),
     intervalsKey: $('set-key').value.trim(),

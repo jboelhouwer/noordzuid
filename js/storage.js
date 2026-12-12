@@ -7,6 +7,7 @@ export const DEFAULT_SETTINGS = {
   bikeKg: 9,
   ftp: 221,
   difficulty: 100, // % van de echte helling op de trainer
+  wind: 100,       // % van de live wind (0 = uit)
   cda: 0.36,
   crr: 0.005,
   intervalsKey: '',

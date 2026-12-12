@@ -27,8 +27,8 @@
 
     <div id="topbar">
       <div class="seg" id="view-seg" role="tablist" aria-label="Kaartweergave">
-        <button data-view="nav" role="tab">Navigatie</button>
-        <button data-view="old" role="tab">Oude kaart</button>
+        <button data-view="nav" role="tab" title="De kaart van nu, schuin van achteren">Nu</button>
+        <button data-view="old" role="tab" title="Oude kaarten van het Kadaster, kies zelf het jaar">Toen</button>
       </div>
       <button class="icon-btn round" id="btn-menu" aria-label="Menu: rit, apparaten, workout en instellingen">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
@@ -68,6 +68,7 @@
       <div id="map-info">
         <div id="grade-badge" class="chip strong">0,0%</div>
         <div id="next-wp" class="chip"></div>
+        <div id="wind-chip" class="chip" hidden><svg id="wind-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V4M5.5 10.5 12 4l6.5 6.5"/></svg><span id="wind-text"></span></div>
       </div>
       <div id="ride-cta" hidden>
         <button class="cta" id="btn-start">Start rit</button>
@@ -174,6 +175,13 @@
           <label>Fiets (kg)<input type="number" id="set-bike" step="0.5" inputmode="decimal"></label>
           <label>FTP (W)<input type="number" id="set-ftp" step="1" inputmode="numeric"></label>
           <label>Moeilijkheid helling (%)<input type="number" id="set-diff" min="0" max="150" step="5" inputmode="numeric"></label>
+          <label>Wind
+            <select id="set-wind">
+              <option value="0">Uit</option>
+              <option value="50">Half</option>
+              <option value="100">Volledig</option>
+            </select>
+          </label>
           <label>Houding
             <select id="set-cda">
               <option value="0.40">Rechtop</option>
