@@ -138,11 +138,11 @@ export class ModernMap {
     });
   }
 
-  // bezienswaardigheden als witte stipjes met een paarse rand; tik erop voor het kaartje
+  // stipjes voor rare plekken, feitjes en bezienswaardigheden; tik erop voor het kaartje
   setPois(items, onClick) {
     this.poiData = {
       type: 'FeatureCollection',
-      features: items.map((p, i) => ({ type: 'Feature', properties: { i }, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } })),
+      features: items.map((p, i) => ({ type: 'Feature', properties: { i, k: p.kind }, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } })),
     };
     this.poiClick = onClick;
     if (this.ready) this.applyPois();
@@ -156,7 +156,9 @@ export class ModernMap {
       id: 'poi', type: 'circle', source: 'poi', minzoom: 9,
       layout: { visibility: this.poiOn === false ? 'none' : 'visible' },
       paint: {
-        'circle-color': '#ffffff', 'circle-stroke-color': '#5b3df5',
+        // rare plekken en gekke feitjes paars gevuld, gewone bezienswaardigheden wit met een paarse rand
+        'circle-color': ['match', ['get', 'k'], 'sight', '#ffffff', '#5b3df5'],
+        'circle-stroke-color': ['match', ['get', 'k'], 'sight', '#5b3df5', '#ffffff'],
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 13, 4, 17, 7],
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 15, 3],
         'circle-pitch-alignment': 'map',
@@ -367,7 +369,8 @@ export class OldMap {
   setPois(items, onClick) {
     if (this.poiLayer) this.poiLayer.remove();
     this.poiLayer = L.layerGroup(items.map((p, i) => L.circleMarker([p.lat, p.lon], {
-      radius: 5, color: '#5b3df5', weight: 2.5, fillColor: '#ffffff', fillOpacity: 1,
+      radius: 5, weight: 2.5, fillOpacity: 1,
+      ...(p.kind === 'sight' ? { color: '#5b3df5', fillColor: '#ffffff' } : { color: '#ffffff', fillColor: '#5b3df5' }),
     }).on('click', () => onClick(i))));
     if (!this.poiZoomHook) {
       this.poiZoomHook = true;

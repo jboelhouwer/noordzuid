@@ -9,7 +9,7 @@ import { ModernMap, OldMap, OLD_YEARS, yearLabel } from './maps.js';
 import { Profile } from './profile.js';
 import { WorkoutChart } from './wochart.js';
 import { Wind, windGrade } from './wind.js';
-import { Pois, shortName, wikiUrl } from './poi.js';
+import { Pois, shortName } from './poi.js';
 import * as store from './storage.js';
 
 const $ = id => document.getElementById(id);
@@ -100,7 +100,7 @@ function setView(v) {
   if (isOld) {
     if (!old) {
       old = new OldMap($('map-old'), route, route.at(S.dist), settings.oldYear, { overview: !S.riding, padding: overviewPadding });
-      if (pois.loaded) { old.setPois(pois.sights, i => showPoi(pois.sights[i], true)); old.showPois(settings.poi); }
+      if (pois.loaded) { const marks = pois.markers; old.setPois(marks, i => showPoi(marks[i], true)); old.showPois(settings.poi); }
     }
     else old.resize();
   } else {
@@ -514,7 +514,7 @@ window.addEventListener('pagehide', () => route && persist());
 // ---------------- scherm bijwerken ----------------
 
 let statCount = 0;
-// ---------------- bezienswaardigheden en weetjes ----------------
+// ---------------- rare plekken, gekke feitjes en bezienswaardigheden ----------------
 
 async function enablePois() {
   try {
@@ -524,78 +524,64 @@ async function enablePois() {
     return;
   }
   pois.seek(S.dist);
-  const sights = pois.sights;
-  const onClick = i => showPoi(sights[i], true);
-  modern.setPois(sights, onClick);
+  const marks = pois.markers;
+  const onClick = i => showPoi(marks[i], true);
+  modern.setPois(marks, onClick);
   modern.showPois(settings.poi);
-  if (old) { old.setPois(sights, onClick); old.showPois(settings.poi); }
+  if (old) { old.setPois(marks, onClick); old.showPois(settings.poi); }
 }
 
 // elke kwart seconde: is er iets nieuws gepasseerd, en moet het huidige kaartje weg?
 function updatePois() {
   if (!settings.poi || !pois.loaded) return;
-  const riding = S.riding && !S.paused;
-  if (!riding) {
+  if (!S.riding || S.paused) {
     pois.seek(S.dist); // stilstaan, positie zetten: pas na het starten tellen we weer
-    S.poiWasRiding = S.riding;
     return;
-  }
-  if (!S.poiWasRiding) {
-    // net gestart: vertel waar je bent
-    S.poiWasRiding = true;
-    const here = pois.placeAt(S.dist);
-    if (here) S.poiQueue = [{ ...here, start: true }];
   }
   S.poiQueue = S.poiQueue || [];
   pois.prefetch(S.dist);
   for (const it of pois.due(S.dist)) S.poiQueue.push(it);
-  // bezienswaardigheden die je al ver voorbij bent, slaan we over
-  S.poiQueue = S.poiQueue.filter(it => it.kind !== 'sight' || S.dist < it.d + 800);
+  // wat je al ver voorbij bent, slaan we over
+  S.poiQueue = S.poiQueue.filter(it => S.dist < it.d + 1000);
   const cur = S.poiShown, now = Date.now();
   if (cur && cur.manual && now - cur.at > 60000) hidePoi();
-  else if (cur && !cur.manual) {
-    const gone = cur.item.kind === 'sight' ? S.dist > cur.item.d + 700 : S.dist > Math.max(cur.item.d, cur.from) + 2500;
-    if (now - cur.at > 45000 || gone) hidePoi();
-  }
+  else if (cur && !cur.manual && (now - cur.at > 45000 || S.dist > Math.max(cur.item.d, cur.from) + 800)) hidePoi();
   const free = !S.poiShown || (!S.poiShown.manual && now - S.poiShown.at > 15000);
   if (S.poiQueue.length && free) showPoi(S.poiQueue.shift());
 }
 
+const POI_LABEL = { odd: 'Rare plek', fact: 'Gek feitje', sight: 'Bezienswaardigheid', country: 'Even over de grens' };
+
 function poiKicker(it, manual) {
-  if (it.kind === 'province') return 'Welkom in de provincie';
-  if (it.kind === 'country') return 'Even over de grens';
-  if (it.kind === 'place') return it.start ? 'Je fietst nu in' : 'Welkom in';
+  const label = POI_LABEL[it.kind] || 'Onderweg';
+  if (it.off == null) return label;
   const ahead = it.d - S.dist;
-  if (manual && Math.abs(ahead) > 500) {
-    const km = `${nf1.format(Math.abs(ahead) / 1000)} km`;
-    return `Bezienswaardigheid · ${ahead > 0 ? `over ${km}` : `${km} terug`}`;
-  }
-  return `Bezienswaardigheid · ${it.off < 40 ? 'aan de route' : `${it.off} m ${it.side}`}`;
+  const km = m => `${nf1.format(m / 1000)} km`;
+  if (manual && Math.abs(ahead) > 500) return `${label} · ${ahead > 0 ? `over ${km(ahead)}` : `${km(-ahead)} terug`}`;
+  if (it.off < 40) return `${label} · aan de route`;
+  return `${label} · ${it.off < 1000 ? `${it.off} m` : km(it.off)} ${it.side}`;
 }
 
 async function showPoi(it, manual = false) {
   const token = {};
   S.poiShown = { item: it, at: Date.now(), from: S.dist, manual, token };
   const card = $('poi-card');
-  card.classList.remove('open');
+  card.classList.remove('open', 'has-img');
   $('poi-kicker').textContent = poiKicker(it, manual);
-  $('poi-title').textContent = it.kind === 'sight' ? shortName(it.name) : it.name;
-  $('poi-sub').textContent = it.kind === 'place'
-    ? [it.gemeente && it.gemeente !== it.name ? `gemeente ${it.gemeente}` : '', it.provincie].filter(Boolean).join(', ')
-    : it.kind === 'sight' ? (it.desc || '') : '';
+  $('poi-title').textContent = shortName(it.name);
+  $('poi-sub').textContent = it.desc || '';
   $('poi-text').textContent = '';
+  $('poi-src').hidden = it.kind === 'country';
   $('poi-img').hidden = true;
-  $('poi-link').hidden = !it.title;
-  if (it.title) $('poi-link').href = wikiUrl(it.title);
   card.classList.remove('hidden');
   const sum = await pois.summary(it);
   if (S.poiShown?.token !== token) return; // intussen al een ander kaartje
-  if (sum) {
-    $('poi-text').textContent = sum.text;
-    $('poi-link').href = sum.url;
-    if (sum.thumb) { $('poi-img').src = sum.thumb; $('poi-img').hidden = false; }
-  } else if (it.kind === 'place' && it.desc) {
-    $('poi-text').textContent = it.desc.charAt(0).toUpperCase() + it.desc.slice(1) + '.';
+  if (!sum) return;
+  $('poi-text').textContent = sum.text;
+  if (sum.thumb) {
+    $('poi-img').src = sum.thumb;
+    $('poi-img').hidden = false;
+    card.classList.add('has-img');
   }
 }
 
@@ -976,7 +962,6 @@ function setupUI() {
     if (!settings.poi) hidePoi();
   });
   $('poi-close').addEventListener('click', () => hidePoi());
-  $('poi-text').addEventListener('click', () => $('poi-card').classList.toggle('open'));
   $('demo-power').addEventListener('input', e => {
     S.demoPower = +e.target.value;
     $('demo-val').textContent = `${S.demoPower} W`;
