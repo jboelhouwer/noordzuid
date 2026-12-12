@@ -134,7 +134,48 @@ export class ModernMap {
       this.lastTail = -1;
       // de kaart laadt soms pas na de eerste positie: teken het gereden stuk dan alsnog
       if (this.lastDist != null) this.setDone(this.lastDist);
+      if (this.poiData) this.applyPois();
     });
+  }
+
+  // bezienswaardigheden als witte stipjes met een paarse rand; tik erop voor het kaartje
+  setPois(items, onClick) {
+    this.poiData = {
+      type: 'FeatureCollection',
+      features: items.map((p, i) => ({ type: 'Feature', properties: { i }, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } })),
+    };
+    this.poiClick = onClick;
+    if (this.ready) this.applyPois();
+  }
+
+  applyPois() {
+    const src = this.map.getSource('poi');
+    if (src) { src.setData(this.poiData); return; }
+    this.map.addSource('poi', { type: 'geojson', data: this.poiData });
+    this.map.addLayer({
+      id: 'poi', type: 'circle', source: 'poi', minzoom: 9,
+      layout: { visibility: this.poiOn === false ? 'none' : 'visible' },
+      paint: {
+        'circle-color': '#ffffff', 'circle-stroke-color': '#5b3df5',
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 13, 4, 17, 7],
+        'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 15, 3],
+        'circle-pitch-alignment': 'map',
+      },
+    });
+    // ruim rond de stip tikken mag ook, want op een telefoon is hij klein
+    this.map.on('click', e => {
+      if (!this.poiClick || this.poiOn === false) return;
+      const { x, y } = e.point;
+      const f = this.map.queryRenderedFeatures([[x - 14, y - 14], [x + 14, y + 14]], { layers: ['poi'] });
+      if (f.length) this.poiClick(f[0].properties.i);
+    });
+    this.map.on('mouseenter', 'poi', () => { this.map.getCanvas().style.cursor = 'pointer'; });
+    this.map.on('mouseleave', 'poi', () => { this.map.getCanvas().style.cursor = ''; });
+  }
+
+  showPois(on) {
+    this.poiOn = on;
+    if (this.ready && this.map.getLayer('poi')) this.map.setLayoutProperty('poi', 'visibility', on ? 'visible' : 'none');
   }
 
   setDone(dist) {
@@ -321,6 +362,32 @@ export class OldMap {
     this.setYear(year);
     this.doneBase = -1;
     this.lastTail = -1;
+  }
+
+  setPois(items, onClick) {
+    if (this.poiLayer) this.poiLayer.remove();
+    this.poiLayer = L.layerGroup(items.map((p, i) => L.circleMarker([p.lat, p.lon], {
+      radius: 5, color: '#5b3df5', weight: 2.5, fillColor: '#ffffff', fillOpacity: 1,
+    }).on('click', () => onClick(i))));
+    if (!this.poiZoomHook) {
+      this.poiZoomHook = true;
+      this.map.on('zoomend', () => this.syncPois());
+    }
+    this.syncPois();
+  }
+
+  showPois(on) {
+    this.poiOn = on;
+    this.syncPois();
+  }
+
+  // alleen als je een beetje ingezoomd bent, anders wordt de kaart een stippenzee
+  syncPois() {
+    if (!this.poiLayer) return;
+    const vis = this.poiOn !== false && this.map.getZoom() >= 8;
+    const has = this.map.hasLayer(this.poiLayer);
+    if (vis && !has) this.poiLayer.addTo(this.map);
+    else if (!vis && has) this.poiLayer.remove();
   }
 
   setYear(year) {

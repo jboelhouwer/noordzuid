@@ -9,6 +9,7 @@ import { ModernMap, OldMap, OLD_YEARS, yearLabel } from './maps.js';
 import { Profile } from './profile.js';
 import { WorkoutChart } from './wochart.js';
 import { Wind, windGrade } from './wind.js';
+import { Pois, shortName, wikiUrl } from './poi.js';
 import * as store from './storage.js';
 
 const $ = id => document.getElementById(id);
@@ -30,6 +31,7 @@ const trainer = new Trainer();
 const hrm = new HeartRateMonitor();
 
 const wind = new Wind();
+const pois = new Pois();
 const S = {
   dist: 0, v: 0, heading: 0, grade: 0, head: 0,
   riding: false, paused: false, ride: null,
@@ -68,6 +70,7 @@ async function init() {
     for (const m of [modern, old]) if (m && m.overview && m.follow) m.fitPending = m.fitPending || true;
     S.mapDirty = true;
   }).observe($('top-stack'));
+  if (settings.poi) enablePois();
   checkUnfinishedRide();
   setInterval(tick, 100);
   setInterval(updateStats, 250);
@@ -95,7 +98,10 @@ function setView(v) {
   $('map-modern').classList.toggle('hidden', isOld);
   $('year-box').classList.toggle('hidden', !isOld);
   if (isOld) {
-    if (!old) old = new OldMap($('map-old'), route, route.at(S.dist), settings.oldYear, { overview: !S.riding, padding: overviewPadding });
+    if (!old) {
+      old = new OldMap($('map-old'), route, route.at(S.dist), settings.oldYear, { overview: !S.riding, padding: overviewPadding });
+      if (pois.loaded) { old.setPois(pois.sights, i => showPoi(pois.sights[i], true)); old.showPois(settings.poi); }
+    }
     else old.resize();
   } else {
     modern.resize();
@@ -374,6 +380,7 @@ function endRide(finished) {
   S.ride = null;
   S.v = 0;
   releaseWakeLock();
+  hidePoi();
   store.setProgress(S.dist);
   updateControls();
   syncOverview();
@@ -507,6 +514,96 @@ window.addEventListener('pagehide', () => route && persist());
 // ---------------- scherm bijwerken ----------------
 
 let statCount = 0;
+// ---------------- bezienswaardigheden en weetjes ----------------
+
+async function enablePois() {
+  try {
+    await pois.load();
+  } catch (e) {
+    console.warn('Bezienswaardigheden laden mislukt', e);
+    return;
+  }
+  pois.seek(S.dist);
+  const sights = pois.sights;
+  const onClick = i => showPoi(sights[i], true);
+  modern.setPois(sights, onClick);
+  modern.showPois(settings.poi);
+  if (old) { old.setPois(sights, onClick); old.showPois(settings.poi); }
+}
+
+// elke kwart seconde: is er iets nieuws gepasseerd, en moet het huidige kaartje weg?
+function updatePois() {
+  if (!settings.poi || !pois.loaded) return;
+  const riding = S.riding && !S.paused;
+  if (!riding) {
+    pois.seek(S.dist); // stilstaan, positie zetten: pas na het starten tellen we weer
+    S.poiWasRiding = S.riding;
+    return;
+  }
+  if (!S.poiWasRiding) {
+    // net gestart: vertel waar je bent
+    S.poiWasRiding = true;
+    const here = pois.placeAt(S.dist);
+    if (here) S.poiQueue = [{ ...here, start: true }];
+  }
+  S.poiQueue = S.poiQueue || [];
+  pois.prefetch(S.dist);
+  for (const it of pois.due(S.dist)) S.poiQueue.push(it);
+  // bezienswaardigheden die je al ver voorbij bent, slaan we over
+  S.poiQueue = S.poiQueue.filter(it => it.kind !== 'sight' || S.dist < it.d + 800);
+  const cur = S.poiShown, now = Date.now();
+  if (cur && cur.manual && now - cur.at > 60000) hidePoi();
+  else if (cur && !cur.manual) {
+    const gone = cur.item.kind === 'sight' ? S.dist > cur.item.d + 700 : S.dist > Math.max(cur.item.d, cur.from) + 2500;
+    if (now - cur.at > 45000 || gone) hidePoi();
+  }
+  const free = !S.poiShown || (!S.poiShown.manual && now - S.poiShown.at > 15000);
+  if (S.poiQueue.length && free) showPoi(S.poiQueue.shift());
+}
+
+function poiKicker(it, manual) {
+  if (it.kind === 'province') return 'Welkom in de provincie';
+  if (it.kind === 'country') return 'Even over de grens';
+  if (it.kind === 'place') return it.start ? 'Je fietst nu in' : 'Welkom in';
+  const ahead = it.d - S.dist;
+  if (manual && Math.abs(ahead) > 500) {
+    const km = `${nf1.format(Math.abs(ahead) / 1000)} km`;
+    return `Bezienswaardigheid · ${ahead > 0 ? `over ${km}` : `${km} terug`}`;
+  }
+  return `Bezienswaardigheid · ${it.off < 40 ? 'aan de route' : `${it.off} m ${it.side}`}`;
+}
+
+async function showPoi(it, manual = false) {
+  const token = {};
+  S.poiShown = { item: it, at: Date.now(), from: S.dist, manual, token };
+  const card = $('poi-card');
+  card.classList.remove('open');
+  $('poi-kicker').textContent = poiKicker(it, manual);
+  $('poi-title').textContent = it.kind === 'sight' ? shortName(it.name) : it.name;
+  $('poi-sub').textContent = it.kind === 'place'
+    ? [it.gemeente && it.gemeente !== it.name ? `gemeente ${it.gemeente}` : '', it.provincie].filter(Boolean).join(', ')
+    : it.kind === 'sight' ? (it.desc || '') : '';
+  $('poi-text').textContent = '';
+  $('poi-img').hidden = true;
+  $('poi-link').hidden = !it.title;
+  if (it.title) $('poi-link').href = wikiUrl(it.title);
+  card.classList.remove('hidden');
+  const sum = await pois.summary(it);
+  if (S.poiShown?.token !== token) return; // intussen al een ander kaartje
+  if (sum) {
+    $('poi-text').textContent = sum.text;
+    $('poi-link').href = sum.url;
+    if (sum.thumb) { $('poi-img').src = sum.thumb; $('poi-img').hidden = false; }
+  } else if (it.kind === 'place' && it.desc) {
+    $('poi-text').textContent = it.desc.charAt(0).toUpperCase() + it.desc.slice(1) + '.';
+  }
+}
+
+function hidePoi() {
+  S.poiShown = null;
+  $('poi-card').classList.add('hidden');
+}
+
 // windchip onderin de kaart: pijltje in de richting waar de wind heen waait, en of hij tegen of mee staat
 function updateWind() {
   wind.maybeFetch(route, S.dist);
@@ -528,6 +625,7 @@ function updateWind() {
 
 function updateStats() {
   updateWind();
+  updatePois();
   if (!route) return;
   statCount++;
   const r = S.ride;
@@ -688,6 +786,7 @@ function fillSettings() {
   $('set-bike').value = settings.bikeKg;
   $('set-ftp').value = settings.ftp;
   $('set-diff').value = settings.difficulty;
+  $('set-poi').checked = !!settings.poi;
   $('set-wind').value = String(settings.wind);
   $('set-cda').value = settings.cda.toFixed(2);
   $('set-crr').value = String(settings.crr);
@@ -867,6 +966,17 @@ function setupUI() {
 
   // simulatie
   $('demo-toggle').addEventListener('change', e => { S.demo = e.target.checked; updateControls(); });
+  // bezienswaardigheden aan/uit: meteen, zonder op opslaan te hoeven drukken
+  $('set-poi').addEventListener('change', e => {
+    settings.poi = e.target.checked;
+    store.setSettings(settings);
+    if (settings.poi) enablePois();
+    modern.showPois(settings.poi);
+    old && old.showPois(settings.poi);
+    if (!settings.poi) hidePoi();
+  });
+  $('poi-close').addEventListener('click', () => hidePoi());
+  $('poi-text').addEventListener('click', () => $('poi-card').classList.toggle('open'));
   $('demo-power').addEventListener('input', e => {
     S.demoPower = +e.target.value;
     $('demo-val').textContent = `${S.demoPower} W`;

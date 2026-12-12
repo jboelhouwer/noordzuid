@@ -58,6 +58,18 @@
         </div>
       </div>
 
+      <div id="poi-card" class="hidden" role="status" aria-live="polite">
+        <img id="poi-img" alt="" hidden>
+        <div class="poi-body">
+          <div class="poi-kicker" id="poi-kicker"></div>
+          <b id="poi-title"></b>
+          <div class="poi-sub" id="poi-sub"></div>
+          <p id="poi-text" title="Tik om alles te lezen"></p>
+          <a id="poi-link" target="_blank" rel="noopener">Lees meer op Wikipedia</a>
+        </div>
+        <button class="icon-btn small" id="poi-close" aria-label="Kaartje sluiten">✕</button>
+      </div>
+
       <div id="demo-box" class="hidden">
         <label for="demo-power">Simulatie <b id="demo-val">150 W</b></label>
         <input type="range" id="demo-power" min="0" max="450" step="5" value="150">
@@ -197,6 +209,7 @@
             </select>
           </label>
         </div>
+        <label class="check"><input type="checkbox" id="set-poi"> Bezienswaardigheden en weetjes onderweg</label>
         <h4>Intervals.icu</h4>
         <p class="muted small">Je API-sleutel vind je op intervals.icu onder Settings → Developer Settings. Werkt ook met een gratis account. De sleutel blijft alleen op dit apparaat.</p>
         <div class="grid2">
