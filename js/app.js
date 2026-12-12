@@ -7,6 +7,7 @@ import { parseWorkoutFile, intervalsPlanned, intervalsWorkout } from './workout.
 import { buildFit } from './fit.js';
 import { ModernMap, OldMap, OLD_YEARS, yearLabel } from './maps.js';
 import { Profile } from './profile.js';
+import { WorkoutChart } from './wochart.js';
 import * as store from './storage.js';
 
 const $ = id => document.getElementById(id);
@@ -23,7 +24,7 @@ function fmtTime(sec) {
 const fmtDate = ts => new Date(ts).toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short' });
 
 let settings = store.getSettings();
-let route, modern, old, profile;
+let route, modern, old, profile, woChart;
 const trainer = new Trainer();
 const hrm = new HeartRateMonitor();
 
@@ -55,10 +56,16 @@ async function init() {
   S.heading = route.heading(S.dist);
   modern = new ModernMap($('map-modern'), route, route.at(S.dist), { overview: true, padding: overviewPadding });
   profile = new Profile($('profile'), route);
+  woChart = new WorkoutChart($('wo-profile'));
   buildRouteProgress();
   setupUI();
   setView(settings.view || 'nav');
   syncOverview();
+  // komt er bovenin een kaartje bij (workout, simulatie, jaar) of gaat er een weg, maak het overzicht dan opnieuw passend
+  new ResizeObserver(() => {
+    for (const m of [modern, old]) if (m && m.overview && m.follow) m.fitPending = m.fitPending || true;
+    S.mapDirty = true;
+  }).observe($('top-stack'));
   checkUnfinishedRide();
   setInterval(tick, 100);
   setInterval(updateStats, 250);
@@ -518,7 +525,14 @@ function updateStats() {
   updateWorkoutUI();
   updateRouteProgress();
   if (S.view === 'old' && old) placeOldCyclist();
-  if (statCount % 2 === 0) profile.draw(S.dist);
+  // tijdens een workout staat de workoutgrafiek op de plek van het hoogteprofiel; daarna komt het profiel terug
+  const showWo = !!S.workout && !S.workoutDone;
+  if ($('wo-profile').hidden === showWo) {
+    $('wo-profile').hidden = !showWo;
+    $('profile').hidden = showWo;
+  }
+  if (showWo) woChart.draw(S.workout, S.wT, settings.ftp);
+  else if (statCount % 2 === 0) profile.draw(S.dist);
 }
 
 // Voortgangsbalk over de hele route; een streepje markeert elk tussenpunt (het Middelpunt van Nederland).
@@ -583,8 +597,6 @@ function updateRideStatus() {
       : `Je rijdt · ${fmtTime(S.ride ? S.ride.active : 0)} · km ${km}`;
 }
 
-const zoneColor = f => (f < 0.56 ? '#6b7a8f' : f < 0.76 ? '#2f6fed' : f < 0.91 ? '#3fbf6f' : f < 1.06 ? '#e6c229' : f < 1.21 ? '#f39a2b' : '#e5484d');
-
 function updateWorkoutUI() {
   const box = $('workout-box');
   if (!S.workout) { box.classList.add('hidden'); return; }
@@ -607,40 +619,6 @@ function updateWorkoutUI() {
       : nx ? `Hierna: ${nx.free ? 'vrij' : nf0.format(w.segWatts(nx, ftp) * S.intensity) + ' W'} · ${fmtTime(nx.dur)}`
         : 'Laatste blok';
   }
-  drawWorkoutChart();
-}
-
-function drawWorkoutChart() {
-  const c = $('wo-chart');
-  const dpr = window.devicePixelRatio || 1;
-  const W = c.clientWidth, H = c.clientHeight;
-  if (!W || !H) return;
-  if (c.width !== Math.round(W * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
-  const ctx = c.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, W, H);
-  const w = S.workout, ftp = settings.ftp;
-  const frac = s => (k => (s.abs ? s[k] / ftp : s[k]));
-  let maxF = 1.2;
-  for (const s of w.segments) if (!s.free) maxF = Math.max(maxF, frac(s)('from'), frac(s)('to'));
-  const x = t => (t / w.duration) * W;
-  const y = f => H - (f / (maxF * 1.05)) * H;
-  for (const s of w.segments) {
-    const f0 = s.free ? 0.5 : frac(s)('from'), f1 = s.free ? 0.5 : frac(s)('to');
-    ctx.fillStyle = s.free ? '#d9d9d9' : zoneColor((f0 + f1) / 2);
-    ctx.beginPath();
-    ctx.moveTo(x(s.start), H);
-    ctx.lineTo(x(s.start), y(f0));
-    ctx.lineTo(x(s.start + s.dur), y(f1));
-    ctx.lineTo(x(s.start + s.dur), H);
-    ctx.closePath();
-    ctx.fill();
-  }
-  const px = x(Math.min(S.wT, w.duration));
-  ctx.fillStyle = 'rgba(255,255,255,0.6)';
-  ctx.fillRect(0, 0, px, H);
-  ctx.fillStyle = '#121212';
-  ctx.fillRect(px - 1, 0, 2, H);
 }
 
 let toastTimer = null;
