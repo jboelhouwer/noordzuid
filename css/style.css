@@ -100,6 +100,17 @@ button, input, select { font: inherit; color: inherit; }
 #wind-arrow { width: 15px; height: 15px; fill: none; stroke: var(--accent); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round;
   transform-origin: 50% 50%; transition: transform .6s ease; }
 #zoom-box { display: flex; gap: 4px; flex-shrink: 0; }
+#btn-3d { font-size: 13px; font-weight: 600; letter-spacing: .02em; }
+#btn-3d[aria-pressed="true"] { background: var(--dark); color: #fff; }
+#btn-3d[hidden] { display: none; }
+/* 3D-kaart van Google */
+#map-earth gmp-map-3d { display: block; width: 100%; height: 100%; }
+.earth-msg { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 2; padding: 8px 14px;
+  background: var(--chip); border-radius: 999px; font-size: 14px; color: var(--muted); box-shadow: var(--shadow); pointer-events: none; }
+.earth-msg[hidden] { display: none; }
+.earth-dot { width: 13px; height: 13px; border-radius: 50%; background: #5b3df5; border: 2.5px solid #fff; box-sizing: border-box;
+  box-shadow: 0 1px 4px rgba(0,0,0,.35); cursor: pointer; }
+.earth-dot.sight { background: #fff; border-color: #5b3df5; }
 /* rare plek, gek feitje of bezienswaardigheid onderweg: grote foto links, een paar zinnen rechts */
 #poi-card { position: relative; display: flex; align-items: stretch; background: var(--chip); border-radius: 16px; overflow: hidden;
   box-shadow: var(--shadow); animation: poi-in .35s ease; }
@@ -215,7 +226,7 @@ button, input, select { font: inherit; color: inherit; }
 .check { display: flex; gap: 10px; align-items: center; margin-top: 10px; font-size: 14px; color: var(--muted); }
 .check input { width: 20px; height: 20px; accent-color: var(--accent); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.grid2 label, label.inline { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.grid2 label, label.inline, label.field { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
 label.inline { flex-direction: row; align-items: center; gap: 8px; }
 input[type=number], input[type=text], input[type=password], select {
   background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font-size: 16px; color: var(--text); width: 100%; }

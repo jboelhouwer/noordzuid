@@ -10,6 +10,7 @@ import { Profile } from './profile.js';
 import { WorkoutChart } from './wochart.js';
 import { Wind, windGrade } from './wind.js';
 import { Pois, shortName } from './poi.js';
+import { EarthMap } from './earth.js';
 import * as store from './storage.js';
 
 const $ = id => document.getElementById(id);
@@ -26,7 +27,7 @@ function fmtTime(sec) {
 const fmtDate = ts => new Date(ts).toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short' });
 
 let settings = store.getSettings();
-let route, modern, old, profile, woChart;
+let route, modern, old, earth, profile, woChart;
 const trainer = new Trainer();
 const hrm = new HeartRateMonitor();
 
@@ -64,10 +65,11 @@ async function init() {
   buildRouteProgress();
   setupUI();
   setView(settings.view || 'nav');
+  if (settings.view3d && settings.googleKey) set3d(true);
   syncOverview();
   // komt er bovenin een kaartje bij (workout, simulatie, jaar) of gaat er een weg, maak het overzicht dan opnieuw passend
   new ResizeObserver(() => {
-    for (const m of [modern, old]) if (m && m.overview && m.follow) m.fitPending = m.fitPending || true;
+    for (const m of [modern, old, earth]) if (m && m.overview && m.follow) m.fitPending = m.fitPending || true;
     S.mapDirty = true;
   }).observe($('top-stack'));
   if (settings.poi) enablePois();
@@ -75,8 +77,8 @@ async function init() {
   setInterval(tick, 100);
   setInterval(updateStats, 250);
   requestAnimationFrame(frame);
-  window.NZ = { S, route, modern, trainer, hrm, get old() { return old; } }; // handig bij foutzoeken
-  window.addEventListener('resize', () => { modern.resize(); old && old.resize(); S.mapDirty = true; });
+  window.NZ = { S, route, modern, trainer, hrm, get old() { return old; }, get earth() { return earth; } }; // handig bij foutzoeken
+  window.addEventListener('resize', () => { modern.resize(); old && old.resize(); earth && earth.resize(); S.mapDirty = true; });
 }
 
 function resetMilestones() {
@@ -94,28 +96,59 @@ function setView(v) {
   store.setSettings(settings);
   document.querySelectorAll('#view-seg button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
   const isOld = v === 'old';
+  const is3d = !isOld && !!settings.view3d && !!earth;
   $('map-old').classList.toggle('hidden', !isOld);
-  $('map-modern').classList.toggle('hidden', isOld);
+  $('map-modern').classList.toggle('hidden', isOld || is3d);
+  $('map-earth').classList.toggle('hidden', !is3d);
   $('year-box').classList.toggle('hidden', !isOld);
+  $('btn-3d').hidden = isOld;
+  $('btn-3d').setAttribute('aria-pressed', String(is3d));
+  $('btn-3d').title = is3d ? 'Terug naar de gewone kaart' : '3D-weergave met luchtbeelden van Google';
   if (isOld) {
     if (!old) {
       old = new OldMap($('map-old'), route, route.at(S.dist), settings.oldYear, { overview: !S.riding, padding: overviewPadding });
       if (pois.loaded) { const marks = pois.markers; old.setPois(marks, i => showPoi(marks[i], true)); old.showPois(settings.poi); }
     }
     else old.resize();
-  } else {
+  } else if (!is3d) {
     modern.resize();
   }
   S.mapDirty = true;
 }
 
-const activeMap = () => (S.view === 'old' ? old : modern);
+// 3D-knopje op de Nu-kaart: wisselen tussen de gewone kaart en de 3D-beelden van Google.
+// De 3D-kaart wordt één keer gemaakt (Google rekent per keer laden) en daarna alleen getoond of verborgen.
+function set3d(on) {
+  if (on && !settings.googleKey) {
+    toast('Vul eerst je Google Maps API-sleutel in bij Instellingen');
+    openSheet();
+    return;
+  }
+  settings.view3d = on;
+  store.setSettings(settings);
+  if (on && !earth) {
+    $('map-earth').classList.remove('hidden'); // eerst zichtbaar, dan weet de 3D-kaart hoe groot hij is
+    earth = new EarthMap($('map-earth'), route, route.at(S.dist), settings.googleKey, {
+      overview: !S.riding, padding: overviewPadding, heading: S.heading,
+      onError: text => {
+        earth = null;
+        toast(text, 9000);
+        set3d(false);
+      },
+    });
+    if (pois.loaded) { const marks = pois.markers; earth.setPois(marks, i => showPoi(marks[i], true)); earth.showPois(settings.poi); }
+  }
+  setView(S.view);
+}
+
+const activeMap = () => (S.view === 'old' ? old : settings.view3d && earth ? earth : modern);
 
 // Overzicht (hele route van boven) zolang je niet fietst; tijdens een rit volgt de kaart jou.
 function syncOverview() {
   const on = !S.riding;
   modern.setOverview(on);
   old && old.setOverview(on);
+  earth && earth.setOverview(on);
   const btn = $('btn-follow');
   btn.classList.toggle('ov', on);
   btn.setAttribute('aria-label', on ? 'Toon de hele route' : 'Volg mij');
@@ -528,6 +561,7 @@ async function enablePois() {
   const onClick = i => showPoi(marks[i], true);
   modern.setPois(marks, onClick);
   modern.showPois(settings.poi);
+  if (earth) { earth.setPois(marks, onClick); earth.showPois(settings.poi); }
   if (old) { old.setPois(marks, onClick); old.showPois(settings.poi); }
 }
 
@@ -598,7 +632,7 @@ function updateWind() {
   chip.hidden = !show;
   if (!show) return;
   const heading = route.heading(S.dist);
-  const bearing = S.view === 'nav' && modern.map ? modern.map.getBearing() : 0;
+  const bearing = S.view === 'nav' ? activeMap().bearing || 0 : 0;
   // draai de kortste kant op, zodat het pijltje niet een rondje maakt als het over noord gaat
   const want = wind.from + 180 - bearing;
   const prev = S.windRot ?? want;
@@ -778,6 +812,7 @@ function fillSettings() {
   $('set-crr').value = String(settings.crr);
   $('set-key').value = settings.intervalsKey;
   $('set-athlete').value = settings.intervalsAthlete;
+  $('set-gkey').value = settings.googleKey || '';
 }
 
 function saveSettings() {
@@ -796,6 +831,7 @@ function saveSettings() {
     crr: parseFloat($('set-crr').value),
     intervalsKey: $('set-key').value.trim(),
     intervalsAthlete: $('set-athlete').value.trim() || '0',
+    googleKey: $('set-gkey').value.trim(),
   };
   store.setSettings(settings);
   applyTrainerSim();
@@ -892,6 +928,7 @@ function setupUI() {
   $('zoom-in').addEventListener('click', () => { activeMap().zoomBy(1); S.mapDirty = true; });
   $('zoom-out').addEventListener('click', () => { activeMap().zoomBy(-1); S.mapDirty = true; });
   $('btn-follow').addEventListener('click', () => { activeMap().setFollow(true); S.mapDirty = true; });
+  $('btn-3d').addEventListener('click', () => set3d(!(settings.view3d && earth)));
 
   // oude kaarten: jaar kiezen
   const slider = $('year-slider');

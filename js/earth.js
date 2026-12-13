@@ -1,0 +1,386 @@
+// 3D-weergave met de fotorealistische 3D-beelden van Google (Maps JavaScript API, <gmp-map-3d>).
+// Werkt net als de gewone kaart: zolang je niet fietst zie je de hele route van boven, tijdens een rit
+// hangt de camera schuin achter het poppetje en kijkt mee in je rijrichting. Sleep je zelf, dan stopt
+// het volgen tot je op de knop rechtsonder drukt (of, tijdens een rit, een halve minuut niets doet).
+//
+// Hiervoor is een eigen Google Maps API-sleutel nodig. Die staat alleen in de instellingen op dit
+// apparaat en gaat alleen naar Google, bij het laden van de kaart. Google rekent per keer dat de
+// 3D-kaart laadt, dus de kaart wordt maar één keer gemaakt en daarna alleen getoond of verborgen.
+
+import { Cyclist } from './cyclist.js';
+
+const FOV = 35;          // standaard beeldhoek van de 3D-kaart, verticaal in graden
+const TILT = 62;         // camera schuin achter de fietser
+const RANGE = 320;       // afstand camera - midden van het beeld tijdens het volgen, in meters
+const MIN_RANGE = 70, MAX_RANGE = 8000;
+const DONE_STEP = 200;   // zelfde opbouw van de paarse lijn als op de gewone kaart: lang stuk + kort staartje
+
+let loading = null;      // de Google-bibliotheek laadt maar één keer per pagina
+let current = null;      // de kaart die een sleutelfout van Google moet horen
+let keyError = null;     // na een sleutelfout werkt 3D pas weer als je de app opnieuw opent
+
+// Wat Google's foutcodes betekenen (https://developers.google.com/maps/documentation/javascript/error-messages)
+const KEY_ERRORS = {
+  InvalidKeyMapError: 'Google kent deze sleutel niet. Kijk of je hem goed hebt overgenomen bij Instellingen.',
+  ApiNotActivatedMapError: 'De Maps JavaScript API staat nog niet aan in je Google Cloud-project.',
+  ApiTargetBlockedMapError: 'Deze sleutel mag de Maps JavaScript API niet gebruiken. Voeg die API toe bij de beperkingen van de sleutel.',
+  RefererNotAllowedMapError: 'Deze sleutel mag niet gebruikt worden op dit webadres. Voeg het adres toe bij de sleutel in Google Cloud.',
+  BillingNotEnabledMapError: 'In je Google Cloud-project staat de facturering nog niet aan.',
+  Onbekend: 'Google weigert de sleutel. Staat de Maps JavaScript API aan, en is dit webadres toegestaan bij de sleutel?',
+  ExpiredKeyMapError: 'Deze sleutel is verlopen. Maak een nieuwe aan in Google Cloud.',
+  DeletedApiProjectMapError: 'Het Google Cloud-project van deze sleutel bestaat niet meer.',
+};
+
+function keyFailure(code) {
+  keyError = (KEY_ERRORS[code] || `Google Maps geeft een fout (${code}).`) + ' Open daarna de app opnieuw.';
+  if (current) current.fail(keyError);
+}
+
+function loadGoogle(key) {
+  if (window.google && google.maps && google.maps.importLibrary) return Promise.resolve();
+  if (loading) return loading;
+  loading = new Promise((resolve, reject) => {
+    window.__nzGoogleReady = () => resolve();
+    // Google meldt een sleutelfout alleen in de console ("Google Maps JavaScript API error: RefererNotAllowedMapError");
+    // die lezen we mee, zodat de app kan zeggen wat er mis is en terug kan naar de gewone kaart
+    const log = console.error.bind(console);
+    console.error = (...args) => {
+      const m = /Google Maps JavaScript API error: (\w+)/.exec(String(args[0] || ''));
+      if (m && /MapError$/.test(m[1])) keyFailure(m[1]);
+      log(...args);
+    };
+    window.gm_authFailure = () => keyFailure('Onbekend');
+    const q = new URLSearchParams({
+      key, v: 'weekly', libraries: 'maps3d', language: 'nl', region: 'NL', loading: 'async', callback: '__nzGoogleReady',
+    });
+    const s = document.createElement('script');
+    s.src = `https://maps.googleapis.com/maps/api/js?${q}`;
+    s.async = true;
+    s.onerror = () => { loading = null; s.remove(); reject(new Error('De 3D-kaart van Google kon niet laden. Heb je internet?')); };
+    document.head.append(s);
+  });
+  return loading;
+}
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const RAD = Math.PI / 180;
+
+export class EarthMap {
+  // opts.overview: met het overzicht beginnen; opts.padding(): vrije ruimte rond de route in het overzicht;
+  // opts.onError(tekst): de kaart werkt niet (sleutel, internet)
+  constructor(el, route, start, key, opts = {}) {
+    this.el = el;
+    this.route = route;
+    this.follow = true;
+    this.lastInteract = 0;
+    this.overview = opts.overview !== false;
+    this.fitPending = this.overview;
+    this.flyPending = 0;          // > 0: rustig naar de fietser vliegen, in zoveel ms
+    this.range = RANGE;
+    this.padding = opts.padding || (() => ({ top: 40, bottom: 40, left: 40, right: 40 }));
+    this.onError = opts.onError || (() => {});
+    this.pos = start;
+    this.heading = opts.heading || 0;
+    this.lastDist = null;
+    this.base = -1;
+    this.lastTail = -1;
+    this.poiOn = true;
+    this.ll = route.coords.map(([lng, lat]) => ({ lat, lng }));
+    this.bounds = boundsOf(route.coords);
+    this.cyclist = new Cyclist('rear');
+    this.msg = document.createElement('div');
+    this.msg.className = 'earth-msg';
+    this.msg.textContent = '3D-kaart laden…';
+    el.append(this.msg);
+    el.classList.toggle('overview', this.overview);
+    this.trackPointer();
+    current = this;
+    this.load(key).catch(e => this.fail(e.message));
+  }
+
+  async load(key) {
+    if (keyError) throw new Error(keyError);
+    await loadGoogle(key);
+    if (this.dead) return;
+    const lib = await google.maps.importLibrary('maps3d');
+    if (this.dead) return;
+    this.lib = lib;
+    const map = new lib.Map3DElement({
+      mode: 'SATELLITE', // alleen de luchtbeelden, zonder namen van straten, plaatsen en winkels
+      defaultUIHidden: true, // eigen knoppen; het Google-logo en de bronvermelding blijven staan
+      description: 'De route in 3D, met luchtbeelden van Google',
+      ...(this.overview ? this.overviewCamera() : this.followCamera(this.pos, this.heading)),
+    });
+    map.addEventListener('gmp-error', () => this.fail('De 3D-kaart van Google start niet. Controleer je sleutel in de instellingen.'));
+    map.addEventListener('gmp-steadychange', e => { if (e.isSteady) this.msg.hidden = true; });
+    // stipjes pas als je ingezoomd bent, net als op de gewone kaart
+    map.addEventListener('gmp-rangechange', () => this.showPois(this.poiOn));
+    setTimeout(() => { this.msg.hidden = true; }, 15000);
+    this.map = map;
+    this.el.append(map);
+
+    // de route vooruit wit met een donkere rand (een donkere lijn valt weg op de luchtfoto's),
+    // het gereden stuk dik en paars, zoals op de gewone kaart
+    const line = (o) => new lib.Polyline3DElement({ altitudeMode: 'CLAMP_TO_GROUND', drawsOccludedSegments: true, ...o });
+    this.rest = line({ strokeColor: '#ffffff', strokeWidth: 7, outerColor: 'rgba(18,18,18,0.85)', outerWidth: 0.3, zIndex: 1 });
+    this.done = line({ strokeColor: '#5b3df5', strokeWidth: 9, outerColor: '#ffffff', outerWidth: 0.25, zIndex: 2 });
+    this.tail = line({ strokeColor: '#5b3df5', strokeWidth: 9, outerColor: '#ffffff', outerWidth: 0.25, zIndex: 3 });
+    map.append(this.rest, this.done, this.tail);
+
+    const Html = lib.MarkerElement; // marker met eigen HTML; in oudere versies van de bibliotheek ontbreekt hij
+    for (const wp of this.route.waypoints) {
+      if (!Html) break;
+      const m = new Html({ position: { lat: wp.lat, lng: wp.lon }, title: wp.name });
+      const flag = document.createElement('div');
+      flag.className = 'wp-marker';
+      flag.innerHTML = `<span>⚑</span><b>${wp.name}</b>`;
+      m.append(flag);
+      map.append(m);
+    }
+    // het poppetje, rechtop met het wiel op je positie; de camera kijkt in je rijrichting
+    this.marker = Html ? new Html({ position: this.latLng(this.pos) }) : new lib.Marker3DElement({ position: this.latLng(this.pos) });
+    if (Html) this.marker.append(this.cyclist.el);
+    map.append(this.marker);
+
+    if (this.poiItems) this.applyPois();
+    if (this.lastDist != null) this.update(this.pos, this.heading, this.lastDist);
+  }
+
+  fail(text) {
+    if (this.dead) return;
+    this.destroy();
+    this.onError(text);
+  }
+
+  destroy() {
+    this.dead = true;
+    if (current === this) current = null;
+    if (this.map) this.map.remove();
+    this.msg.remove();
+    this.el.classList.remove('overview');
+  }
+
+  latLng(p) { return { lat: p.lat, lng: p.lon }; }
+
+  // Slepen met één vinger of de muis: niet meer volgen. Knijpen of scrollen: inzoomen, maar wel blijven volgen.
+  trackPointer() {
+    this.pointers = new Map();
+    this.pointerDown = false;
+    this.holdUntil = 0;
+    const el = this.el;
+    el.addEventListener('pointerdown', e => {
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.pointers.size > 1) this.pinch = true;
+      this.pointerDown = true;
+      this.lastInteract = performance.now();
+    }, { capture: true });
+    el.addEventListener('pointermove', e => {
+      const p = this.pointers.get(e.pointerId);
+      if (!p || this.pointers.size > 1 || !this.follow) return;
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) this.setFollow(false);
+    }, { capture: true });
+    const up = e => {
+      if (!this.pointers.delete(e.pointerId) || this.pointers.size) return;
+      this.pointerDown = false;
+      this.holdUntil = performance.now() + 300;
+      if (this.pinch) { this.pinch = false; this.syncRange = true; }
+    };
+    window.addEventListener('pointerup', up, { capture: true });
+    window.addEventListener('pointercancel', up, { capture: true });
+    el.addEventListener('wheel', () => {
+      this.holdUntil = performance.now() + 450;
+      this.lastInteract = performance.now();
+      this.syncRange = true;
+    }, { capture: true, passive: true });
+  }
+
+  busy() { return this.pointerDown || performance.now() < this.holdUntil; }
+
+  // stipjes voor rare plekken, feitjes en bezienswaardigheden; tik erop voor het kaartje
+  setPois(items, onClick) {
+    this.poiItems = items;
+    this.poiClick = onClick;
+    if (this.lib) this.applyPois();
+  }
+
+  applyPois() {
+    for (const m of this.poiEls || []) m.remove();
+    const lib = this.lib;
+    const M = lib.MarkerInteractiveElement || lib.Marker3DInteractiveElement;
+    this.poiEls = this.poiItems.map((p, i) => {
+      const m = new M({ position: { lat: p.lat, lng: p.lon }, title: p.name });
+      if (M === lib.MarkerInteractiveElement) {
+        const dot = document.createElement('div');
+        dot.className = `earth-dot${p.kind === 'sight' ? ' sight' : ''}`;
+        m.append(dot);
+        m.anchorLeft = '-50%';
+        m.anchorTop = '-50%';
+      }
+      m.addEventListener('gmp-click', () => this.poiClick(i));
+      return m;
+    });
+    this.poiShown = null;
+    this.showPois(this.poiOn);
+  }
+
+  showPois(on) {
+    this.poiOn = on;
+    if (!this.map || !this.poiEls) return;
+    // in het overzicht van de hele route geen stipjes: dan zie je alleen de route en wat je al gefietst hebt
+    const whole = this.overview && this.follow;
+    const show = on && !whole && (Number(this.map.range) || 0) < 100000;
+    if (show === this.poiShown) return;
+    this.poiShown = show;
+    for (const m of this.poiEls) {
+      if (show) this.map.append(m);
+      else m.remove();
+    }
+  }
+
+  // het gereden stuk paars, de rest donker
+  setDone(dist) {
+    if (!this.rest) return;
+    const base = Math.max(0, Math.floor(dist / DONE_STEP) * DONE_STEP);
+    if (base !== this.base) {
+      this.base = base;
+      this.setPath(this.done, base > 0 ? this.between(0, base) : null);
+      this.setPath(this.rest, base < this.route.total - 1 ? this.between(base, this.route.total) : null);
+      this.lastTail = -1;
+    }
+    if (Math.abs(dist - this.lastTail) > 1) {
+      this.lastTail = dist;
+      this.setPath(this.tail, dist - base > 0.5 ? this.between(base, dist) : null);
+    }
+  }
+
+  // Google weigert een lege lijn; haal hem dan even van de kaart
+  setPath(line, path) {
+    if (!path || path.length < 2) { line.remove(); return; }
+    line.path = path;
+    if (!line.isConnected) this.map.append(line);
+  }
+
+  between(a, b) {
+    const pa = this.route.at(a), pb = this.route.at(Math.max(a, b));
+    return [this.latLng(pa), ...this.ll.slice(pa.i + 1, pb.i + 1), this.latLng(pb)];
+  }
+
+  // de hele route recht van boven, passend tussen de knoppen boven- en onderin
+  overviewCamera() {
+    const [[w, s], [e, n]] = this.bounds;
+    const W = this.el.clientWidth || 400, H = this.el.clientHeight || 600;
+    const pad = this.padding();
+    const lat0 = (s + n) / 2, lon0 = (w + e) / 2;
+    const mLat = 111320, mLon = 111320 * Math.cos(lat0 * RAD);
+    const hM = (n - s) * mLat, wM = (e - w) * mLon;
+    const useH = Math.max(80, H - pad.top - pad.bottom), useW = Math.max(80, W - pad.left - pad.right);
+    const visH = Math.max(hM * H / useH, wM * H / useW);       // zoveel meter moet er verticaal in beeld
+    const range = visH / (2 * Math.tan((FOV / 2) * RAD));
+    const mpp = visH / H;                                       // meter per beeldpunt
+    const dy = (pad.top - pad.bottom) / 2, dx = (pad.left - pad.right) / 2;
+    return {
+      center: { lat: lat0 + (dy * mpp) / mLat, lng: lon0 - (dx * mpp) / mLon, altitude: 0 },
+      range, tilt: 0, heading: 0,
+    };
+  }
+
+  // schuin achter de fietser; het midden van het beeld ligt een stukje vóór je, zodat je zelf onderin staat
+  followCamera(pos, heading) {
+    const ahead = this.range * 0.26;
+    const lat = pos.lat + (ahead * Math.cos(heading * RAD)) / 111320;
+    const lng = pos.lon + (ahead * Math.sin(heading * RAD)) / (111320 * Math.cos(pos.lat * RAD));
+    return { center: { lat, lng, altitude: pos.ele || 0 }, heading, tilt: TILT, range: this.range };
+  }
+
+  setCamera(c) {
+    const m = this.map;
+    m.center = c.center;
+    m.heading = c.heading;
+    m.tilt = c.tilt;
+    m.range = c.range;
+  }
+
+  fly(cam, ms) {
+    this.map.flyCameraTo({ endCamera: cam, durationMillis: ms });
+    this.holdUntil = performance.now() + ms + 80;
+  }
+
+  get bearing() { return this.map ? Number(this.map.heading) || 0 : 0; }
+
+  setFollow(f) {
+    if (f === this.follow) return;
+    this.follow = f;
+    this.lastInteract = performance.now();
+    this.showPois(this.poiOn);
+    if (!f) return;
+    if (this.overview) this.fitPending = 'animate';
+    else this.flyPending = 900;
+  }
+
+  setOverview(on) {
+    const changed = on !== this.overview;
+    this.overview = on;
+    this.follow = true;
+    this.el.classList.toggle('overview', on);
+    this.showPois(this.poiOn);
+    if (on) this.fitPending = changed ? 'animate' : this.fitPending || true;
+    else if (changed) this.flyPending = 2400;
+  }
+
+  zoomBy(dz) {
+    this.lastInteract = performance.now();
+    if (!this.map) return;
+    if (this.overview) this.setFollow(false);
+    if (this.follow) {
+      this.range = clamp(this.range * 2 ** -dz, MIN_RANGE, MAX_RANGE);
+    } else {
+      const max = this.overview ? 3e6 : MAX_RANGE * 4;
+      this.fly({ center: this.map.center, heading: this.map.heading, tilt: this.map.tilt,
+        range: clamp((Number(this.map.range) || this.range) * 2 ** -dz, MIN_RANGE, max) }, 250);
+    }
+  }
+
+  resize() {
+    if (this.overview && this.follow) this.fitPending = this.fitPending || true;
+  }
+
+  update(pos, heading, dist) {
+    this.pos = pos;
+    this.heading = heading;
+    this.lastDist = dist;
+    if (!this.map) return;
+    this.marker.position = this.latLng(pos);
+    this.setDone(dist);
+    if (!this.follow || this.busy() || !this.el.clientHeight) return;
+    if (this.syncRange) {
+      // na knijpen of scrollen: die afstand aanhouden bij het volgen
+      this.syncRange = false;
+      if (!this.overview) this.range = clamp(Number(this.map.range) || this.range, MIN_RANGE, MAX_RANGE);
+    }
+    if (this.overview) {
+      if (this.fitPending) {
+        const cam = this.overviewCamera();
+        if (this.fitPending === 'animate') this.fly(cam, 1500); else this.setCamera(cam);
+        this.fitPending = false;
+      }
+      return;
+    }
+    const cam = this.followCamera(pos, heading);
+    if (this.flyPending) {
+      const ms = this.flyPending;
+      this.flyPending = 0;
+      this.fly(cam, ms);
+      return;
+    }
+    this.setCamera(cam);
+  }
+}
+
+function boundsOf(coords) {
+  let w = 180, s = 90, e = -180, n = -90;
+  for (const [lon, lat] of coords) {
+    if (lon < w) w = lon; if (lon > e) e = lon;
+    if (lat < s) s = lat; if (lat > n) n = lat;
+  }
+  return [[w, s], [e, n]];
+}

@@ -24,6 +24,7 @@
   <main id="stage">
     <div id="map-modern" class="map"></div>
     <div id="map-old" class="map hidden"></div>
+    <div id="map-earth" class="map hidden"></div>
 
     <div id="topbar">
       <div class="seg" id="view-seg" role="tablist" aria-label="Kaartweergave">
@@ -91,6 +92,7 @@
           <svg class="i-route" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <svg class="i-me" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="3.5" fill="currentColor"/><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         </button>
+        <button class="icon-btn" id="btn-3d" aria-pressed="false" aria-label="3D-weergave" title="3D-weergave met luchtbeelden van Google">3D</button>
         <button class="icon-btn" id="zoom-out" aria-label="Uitzoomen">−</button>
         <button class="icon-btn" id="zoom-in" aria-label="Inzoomen">+</button>
       </div>
@@ -216,6 +218,9 @@
           <label>API-sleutel<input type="password" id="set-key" autocomplete="off"></label>
           <label>Atleet-ID<input type="text" id="set-athlete" placeholder="0 = jezelf" autocomplete="off"></label>
         </div>
+        <h4>Google 3D</h4>
+        <p class="muted small">Voor de 3D-weergave (het knopje 3D op de kaart) heb je een eigen Google Maps API-sleutel nodig, met de Maps JavaScript API aangezet. De sleutel blijft alleen op dit apparaat. Een nieuwe sleutel werkt pas als je de app opnieuw opent.</p>
+        <label class="field">Google Maps API-sleutel<input type="password" id="set-gkey" autocomplete="off"></label>
         <div class="row"><button class="btn primary" id="set-save">Instellingen opslaan</button></div>
       </section>
     </div>

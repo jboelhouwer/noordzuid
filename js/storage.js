@@ -13,6 +13,8 @@ export const DEFAULT_SETTINGS = {
   crr: 0.005,
   intervalsKey: '',
   intervalsAthlete: '0',
+  googleKey: '',   // eigen Google Maps-sleutel voor de 3D-weergave; blijft op dit apparaat
+  view3d: false,   // Nu-kaart in 3D (Google) of gewoon
   view: 'nav',
   oldYear: '1900',
 };

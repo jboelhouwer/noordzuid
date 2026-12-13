@@ -154,7 +154,7 @@ export class ModernMap {
     this.map.addSource('poi', { type: 'geojson', data: this.poiData });
     this.map.addLayer({
       id: 'poi', type: 'circle', source: 'poi', minzoom: 9,
-      layout: { visibility: this.poiOn === false ? 'none' : 'visible' },
+      layout: { visibility: this.poiVisible() ? 'visible' : 'none' },
       paint: {
         // rare plekken en gekke feitjes paars gevuld, gewone bezienswaardigheden wit met een paarse rand
         'circle-color': ['match', ['get', 'k'], 'sight', '#ffffff', '#5b3df5'],
@@ -166,7 +166,7 @@ export class ModernMap {
     });
     // ruim rond de stip tikken mag ook, want op een telefoon is hij klein
     this.map.on('click', e => {
-      if (!this.poiClick || this.poiOn === false) return;
+      if (!this.poiClick || !this.poiVisible()) return;
       const { x, y } = e.point;
       const f = this.map.queryRenderedFeatures([[x - 14, y - 14], [x + 14, y + 14]], { layers: ['poi'] });
       if (f.length) this.poiClick(f[0].properties.i);
@@ -177,7 +177,14 @@ export class ModernMap {
 
   showPois(on) {
     this.poiOn = on;
-    if (this.ready && this.map.getLayer('poi')) this.map.setLayoutProperty('poi', 'visibility', on ? 'visible' : 'none');
+    this.syncPois();
+  }
+
+  // in het overzicht van de hele route geen stipjes, alleen de route en wat je al gefietst hebt
+  poiVisible() { return this.poiOn !== false && !(this.overview && this.follow); }
+
+  syncPois() {
+    if (this.ready && this.map.getLayer('poi')) this.map.setLayoutProperty('poi', 'visibility', this.poiVisible() ? 'visible' : 'none');
   }
 
   setDone(dist) {
@@ -206,6 +213,7 @@ export class ModernMap {
     if (f === this.follow) return;
     this.follow = f;
     this.lastInteract = performance.now();
+    this.syncPois();
     this.setZoomAround(f && !this.overview);
     if (f && this.overview) this.fitPending = 'animate'; // terug naar de hele route
   }
@@ -216,6 +224,7 @@ export class ModernMap {
     this.overview = on;
     this.follow = true;
     this.el.classList.toggle('overview', on);
+    this.syncPois();
     this.setZoomAround(!on);
     if (on) this.fitPending = this.fitPending || true;
     else if (changed) this.flyPending = true;
@@ -387,7 +396,7 @@ export class OldMap {
   // alleen als je een beetje ingezoomd bent, anders wordt de kaart een stippenzee
   syncPois() {
     if (!this.poiLayer) return;
-    const vis = this.poiOn !== false && this.map.getZoom() >= 8;
+    const vis = this.poiOn !== false && this.map.getZoom() >= 8 && !(this.overview && this.follow);
     const has = this.map.hasLayer(this.poiLayer);
     if (vis && !has) this.poiLayer.addTo(this.map);
     else if (!vis && has) this.poiLayer.remove();
@@ -412,6 +421,7 @@ export class OldMap {
     if (f === this.follow) return;
     this.follow = f;
     this.lastInteract = performance.now();
+    this.syncPois();
     // tijdens volgen zoom je rond de fietser, anders rond je muis/vingers
     this.setZoomAround();
     if (f && this.overview) this.fitPending = true; // terug naar de hele route
@@ -427,6 +437,7 @@ export class OldMap {
     this.overview = on;
     this.follow = true;
     this.el.classList.toggle('overview', on);
+    this.syncPois();
     this.setZoomAround();
     if (on) this.fitPending = true;
   }
