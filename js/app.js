@@ -28,6 +28,7 @@ const fmtDate = ts => new Date(ts).toLocaleDateString('nl-NL', { weekday: 'short
 
 let settings = store.getSettings();
 let route, modern, old, earth, profile, woChart;
+let shownMap = null; // de kaart die nu in beeld is
 const trainer = new Trainer();
 const hrm = new HeartRateMonitor();
 
@@ -113,6 +114,13 @@ function setView(v) {
   } else if (!is3d) {
     modern.resize();
   }
+  // De app beweegt alleen de kaart die je ziet. Een kaart die net weer in beeld komt, springt meteen
+  // naar het poppetje; anders zou hij vanaf het overzicht invliegen als de rit begon toen hij verborgen was.
+  const shown = activeMap();
+  if (shown !== shownMap) {
+    if (shownMap && shown && shown.snap) shown.snap();
+    shownMap = shown;
+  }
   S.mapDirty = true;
 }
 
@@ -133,6 +141,7 @@ function set3d(on) {
     $('map-earth').classList.remove('hidden'); // eerst zichtbaar, dan weet de 3D-kaart hoe groot hij is
     earth = new EarthMap($('map-earth'), route, route.at(S.dist), settings.googleKey, {
       overview: !S.riding, padding: overviewPadding, heading: S.heading, zoom: modern.zoom,
+      labels: settings.labels3d !== false, mapId: settings.mapId3d,
       onError: text => {
         earth = null;
         toast(text, 9000);
@@ -820,6 +829,8 @@ function fillSettings() {
   $('set-key').value = settings.intervalsKey;
   $('set-athlete').value = settings.intervalsAthlete;
   $('set-gkey').value = settings.googleKey || '';
+  $('set-labels3d').checked = settings.labels3d !== false;
+  $('set-mapid').value = settings.mapId3d || '';
 }
 
 function saveSettings() {
@@ -839,8 +850,10 @@ function saveSettings() {
     intervalsKey: $('set-key').value.trim(),
     intervalsAthlete: $('set-athlete').value.trim() || '0',
     googleKey: $('set-gkey').value.trim(),
+    mapId3d: $('set-mapid').value.trim(),
   };
   store.setSettings(settings);
+  if (earth) earth.setMapId(settings.mapId3d);
   applyTrainerSim();
   S.sentGrade = null;
   toast('Instellingen opgeslagen');
@@ -1004,6 +1017,12 @@ function setupUI() {
     modern.showPois(settings.poi);
     old && old.showPois(settings.poi);
     if (!settings.poi) hidePoi();
+  });
+  // namen in 3D aan/uit: ook meteen
+  $('set-labels3d').addEventListener('change', e => {
+    settings.labels3d = e.target.checked;
+    store.setSettings(settings);
+    if (earth) earth.setLabels(settings.labels3d);
   });
   $('poi-close').addEventListener('click', () => hidePoi());
   $('demo-power').addEventListener('input', e => {

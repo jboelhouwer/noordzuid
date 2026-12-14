@@ -87,6 +87,8 @@ export class EarthMap {
     this.base = -1;
     this.lastTail = -1;
     this.poiOn = true;
+    this.labels = opts.labels !== false; // namen van Google tonen
+    this.mapId = opts.mapId || '';       // eigen kaartstijl uit Google Cloud
     this.ll = route.coords.map(([lng, lat]) => ({ lat, lng }));
     this.bounds = boundsOf(route.coords);
     this.cyclist = new Cyclist('rear');
@@ -108,7 +110,8 @@ export class EarthMap {
     if (this.dead) return;
     this.lib = lib;
     const map = new lib.Map3DElement({
-      mode: 'SATELLITE', // alleen de luchtbeelden, zonder namen van straten, plaatsen en winkels
+      mode: this.labels ? 'HYBRID' : 'SATELLITE', // met of zonder namen van straten, plaatsen en winkels
+      ...(this.mapId ? { mapId: this.mapId } : {}),
       defaultUIHidden: true, // eigen knoppen; het Google-logo en de bronvermelding blijven staan
       description: 'De route in 3D, met luchtbeelden van Google',
       ...(this.overview ? this.overviewCamera() : this.followCamera(this.pos, this.heading)),
@@ -164,6 +167,26 @@ export class EarthMap {
   }
 
   latLng(p) { return { lat: p.lat, lng: p.lon }; }
+
+  // namen aan (HYBRID) of uit (alleen luchtbeelden); dat wisselt zonder de kaart opnieuw te laden
+  setLabels(on) {
+    this.labels = on;
+    if (this.map) this.map.mode = on ? 'HYBRID' : 'SATELLITE';
+  }
+
+  // eigen kaartstijl uit Google Cloud (Map ID); die bepaalt welke soorten namen je ziet
+  setMapId(id) {
+    if (id === this.mapId) return;
+    this.mapId = id;
+    if (!this.map) return;
+    try { this.map.mapId = id || null; } catch (e) { console.warn('Kaartstijl instellen mislukt', e); }
+  }
+
+  // bij het wisselen naar deze kaart: direct naar de goede plek, niet vanaf het overzicht invliegen
+  snap() {
+    this.flyPending = 0;
+    if (this.fitPending) this.fitPending = true;
+  }
 
   // Slepen met één vinger of de muis: niet meer volgen. Knijpen of scrollen: inzoomen, maar wel blijven volgen.
   trackPointer() {

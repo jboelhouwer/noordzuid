@@ -227,6 +227,13 @@ export class ModernMap {
     if (f && this.overview) this.fitPending = 'animate'; // terug naar de hele route
   }
 
+  // bij het wisselen naar deze kaart: direct naar de goede plek, niet vanaf het overzicht invliegen
+  snap() {
+    this.flyPending = false;
+    this.forceZoom = true;
+    if (this.fitPending) this.fitPending = true;
+  }
+
   // aan: de hele route recht van boven. Uit: inzoomen naar de fietser en meekijken in je rijrichting.
   setOverview(on) {
     const changed = on !== this.overview;

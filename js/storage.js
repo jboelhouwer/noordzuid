@@ -15,6 +15,8 @@ export const DEFAULT_SETTINGS = {
   intervalsAthlete: '0',
   googleKey: '',   // eigen Google Maps-sleutel voor de 3D-weergave; blijft op dit apparaat
   view3d: false,   // Nu-kaart in 3D (Google) of gewoon
+  labels3d: true,  // namen van straten, plaatsen en winkels (van Google) in de 3D-weergave
+  mapId3d: '',     // eigen kaartstijl uit Google Cloud voor de 3D-weergave (Map ID); bepaalt welke namen je ziet
   view: 'nav',
   oldYear: '1900',
 };
