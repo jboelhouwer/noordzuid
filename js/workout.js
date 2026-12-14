@@ -59,9 +59,14 @@ export function parseZwo(text) {
     const tag = el.tagName.toLowerCase();
     const dur = num(el, 'Duration');
     if (tag === 'warmup' || tag === 'cooldown' || tag === 'ramp') {
+      // Een ramp: de trainer krijgt elke seconde een nieuw doel, dus hij loopt geleidelijk op of af.
+      // PowerLow is het begin, PowerHigh het eind (ook als PowerLow hoger is: dan loopt hij af).
       let lo = num(el, 'PowerLow'), hi = num(el, 'PowerHigh');
       if (isNaN(lo)) lo = num(el, 'Power');
       if (isNaN(hi)) hi = lo;
+      // Niet elk programma schrijft een cooldown in die volgorde (Intervals.icu had er ook een fout in);
+      // een cooldown loopt altijd af
+      if (tag === 'cooldown' && lo < hi) [lo, hi] = [hi, lo];
       segs.push({ dur, from: lo, to: hi });
     } else if (tag === 'steadystate') {
       let p = num(el, 'Power');
@@ -70,8 +75,12 @@ export function parseZwo(text) {
     } else if (tag === 'intervalst') {
       const rep = num(el, 'Repeat') || 1;
       const onD = num(el, 'OnDuration'), offD = num(el, 'OffDuration');
-      let onP = num(el, 'OnPower', 'PowerOnHigh', 'PowerOnLow');
-      let offP = num(el, 'OffPower', 'PowerOffLow', 'PowerOffHigh');
+      // een bereik (PowerOnLow-PowerOnHigh) wordt het midden ervan, net als bij SteadyState
+      const mid = (a, b) => (isNaN(a) ? b : isNaN(b) ? a : (a + b) / 2);
+      let onP = num(el, 'OnPower');
+      if (isNaN(onP)) onP = mid(num(el, 'PowerOnLow'), num(el, 'PowerOnHigh'));
+      let offP = num(el, 'OffPower');
+      if (isNaN(offP)) offP = mid(num(el, 'PowerOffLow'), num(el, 'PowerOffHigh'));
       for (let i = 0; i < rep; i++) {
         segs.push({ dur: onD, from: onP, to: onP });
         segs.push({ dur: offD, from: offP, to: offP });

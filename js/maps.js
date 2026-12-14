@@ -27,6 +27,15 @@ const busy = owner => owner.pointerDown || performance.now() < owner.holdUntil;
 
 const NO_PADDING = { top: 0, bottom: 0, left: 0, right: 0 };
 
+// Camera van de navigatieweergave. De 3D-kaart (earth.js) rekent met dezelfde getallen,
+// zodat je in 2D en 3D vanaf dezelfde plek in dezelfde richting kijkt.
+export const NAV_CAM = {
+  zoom: 16.8,          // standaardzoom tijdens het volgen
+  minZoom: 8, maxZoom: 19,
+  pitch: 60,           // graden vanaf recht naar beneden
+  padTop: 0.42,        // vrije ruimte bovenin als deel van de hoogte: de fietser staat op 71% van de hoogte
+};
+
 // Het gereden stuk (paars) bestaat uit twee lijnen: het lange stuk tot de laatste hele DONE_STEP meter,
 // dat zelden ververst hoeft te worden, en een kort staartje tot precies waar je nu bent. Dat staartje
 // groeit elk beeldje mee, zodat de lijn vloeiend achter het poppetje aan komt in plaats van in sprongen.
@@ -58,7 +67,7 @@ export class ModernMap {
     this.ready = false;
     this.follow = true;
     this.lastInteract = 0;
-    this.zoom = 16.8; // zoom tijdens het volgen
+    this.zoom = NAV_CAM.zoom; // zoom tijdens het volgen
     this.forceZoom = true;
     this.overview = opts.overview !== false;
     this.fitPending = this.overview; // nog eens passend maken zodra alles op zijn plek staat
@@ -70,7 +79,7 @@ export class ModernMap {
       ...(this.overview
         ? { bounds: this.bounds, fitBoundsOptions: { padding: this.padding() } }
         : { center: [start.lon, start.lat], zoom: this.zoom }),
-      pitch: this.overview ? 0 : 60,
+      pitch: this.overview ? 0 : NAV_CAM.pitch,
       maxPitch: 70,
       dragRotate: false,
       keyboard: false,
@@ -246,7 +255,7 @@ export class ModernMap {
     this.lastInteract = performance.now();
     if (this.overview) this.setFollow(false);
     if (this.follow) {
-      this.zoom = Math.max(8, Math.min(19, this.map.getZoom() + dz));
+      this.zoom = Math.max(NAV_CAM.minZoom, Math.min(NAV_CAM.maxZoom, this.map.getZoom() + dz));
       this.forceZoom = true;
     } else {
       const min = this.overview ? 4 : 8; // in het overzicht mag je verder uitzoomen
@@ -268,8 +277,8 @@ export class ModernMap {
         const cam = {
           center: [pos.lon, pos.lat],
           bearing: heading,
-          pitch: 60,
-          padding: { top: Math.round(h * 0.42), bottom: 0, left: 0, right: 0 },
+          pitch: NAV_CAM.pitch,
+          padding: { top: Math.round(h * NAV_CAM.padTop), bottom: 0, left: 0, right: 0 },
         };
         if (this.flyPending && h) {
           // van het overzicht rustig inzoomen naar de fietser

@@ -126,10 +126,13 @@ function set3d(on) {
   }
   settings.view3d = on;
   store.setSettings(settings);
+  // de kaart waar je naartoe wisselt neemt de zoom van het volgen over, zodat je hetzelfde blijft zien
+  if (on && earth) earth.zoom = modern.zoom;
+  else if (!on && earth) { modern.zoom = earth.zoom; modern.forceZoom = true; }
   if (on && !earth) {
     $('map-earth').classList.remove('hidden'); // eerst zichtbaar, dan weet de 3D-kaart hoe groot hij is
     earth = new EarthMap($('map-earth'), route, route.at(S.dist), settings.googleKey, {
-      overview: !S.riding, padding: overviewPadding, heading: S.heading,
+      overview: !S.riding, padding: overviewPadding, heading: S.heading, zoom: modern.zoom,
       onError: text => {
         earth = null;
         toast(text, 9000);
@@ -757,10 +760,14 @@ function updateWorkoutUI() {
     box.classList.toggle('free', a.free);
     $('wo-target').textContent = a.free ? 'Vrij' : nf0.format(a.watts(ftp) * S.intensity);
     $('wo-remain').textContent = fmtTime(a.remaining);
-    const nx = a.next;
+    const nx = a.next, seg = a.seg;
+    const W = (s, k) => nf0.format(w.segWatts(s, ftp, k) * S.intensity);
+    const isRamp = s => !s.free && Math.abs(w.segWatts(s, ftp, 'to') - w.segWatts(s, ftp, 'from')) >= 1;
+    // tijdens een ramp: waar hij naartoe loopt; de laatste 15 seconden wat er hierna komt
     $('wo-next').textContent = !S.riding ? 'Start de rit om te beginnen'
-      : nx ? `Hierna: ${nx.free ? 'vrij' : nf0.format(w.segWatts(nx, ftp) * S.intensity) + ' W'} · ${fmtTime(nx.dur)}`
-        : 'Laatste blok';
+      : isRamp(seg) && a.remaining > 15 ? `${seg.to > seg.from ? 'Loopt op' : 'Loopt af'} naar ${W(seg, 'to')} W`
+        : nx ? `Hierna: ${nx.free ? 'vrij' : isRamp(nx) ? `${W(nx, 'from')} → ${W(nx, 'to')} W` : W(nx, 'from') + ' W'} · ${fmtTime(nx.dur)}`
+          : 'Laatste blok';
   }
 }
 

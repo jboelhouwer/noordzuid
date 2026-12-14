@@ -8,10 +8,11 @@
 // 3D-kaart laadt, dus de kaart wordt maar één keer gemaakt en daarna alleen getoond of verborgen.
 
 import { Cyclist } from './cyclist.js';
+import { NAV_CAM } from './maps.js';
 
 const FOV = 35;          // standaard beeldhoek van de 3D-kaart, verticaal in graden
-const TILT = 62;         // camera schuin achter de fietser
-const RANGE = 320;       // afstand camera - midden van het beeld tijdens het volgen, in meters
+const ML_CAM = 1.5;      // de gewone kaart (MapLibre) zet de camera op 1,5 × de schermhoogte van het midden
+const EARTH = 40075016.686; // omtrek van de aarde in meters
 const MIN_RANGE = 70, MAX_RANGE = 8000;
 const DONE_STEP = 200;   // zelfde opbouw van de paarse lijn als op de gewone kaart: lang stuk + kort staartje
 
@@ -76,7 +77,7 @@ export class EarthMap {
     this.overview = opts.overview !== false;
     this.fitPending = this.overview;
     this.flyPending = 0;          // > 0: rustig naar de fietser vliegen, in zoveel ms
-    this.range = RANGE;
+    this.zoom = opts.zoom || NAV_CAM.zoom; // zoom tijdens het volgen, in dezelfde maat als de gewone kaart
     this.padding = opts.padding || (() => ({ top: 40, bottom: 40, left: 40, right: 40 }));
     this.onError = opts.onError || (() => {});
     this.pos = start;
@@ -284,12 +285,34 @@ export class EarthMap {
     };
   }
 
-  // schuin achter de fietser; het midden van het beeld ligt een stukje vóór je, zodat je zelf onderin staat
+  // Dezelfde camera als de navigatieweergave van de gewone kaart: even ver van de fietser, even hoog,
+  // in dezelfde richting. De gewone kaart zet de fietser lager in beeld met vrije ruimte bovenin; Google
+  // kent dat niet en kijkt altijd naar het midden van het beeld. Daarom kijkt de 3D-camera vanaf dezelfde
+  // plek een paar graden hoger, precies zoveel dat de fietser op dezelfde hoogte in beeld staat.
+  navCamera(lat, zoom) {
+    const H = this.el.clientHeight || 600;
+    const mpp = (EARTH * Math.cos(lat * RAD)) / (512 * 2 ** zoom); // meter per beeldpunt op de gewone kaart
+    const dist = ML_CAM * H * mpp;                                  // camera - fietser, in meters
+    const up = dist * Math.cos(NAV_CAM.pitch * RAD);
+    const back = dist * Math.sin(NAV_CAM.pitch * RAD);
+    const riderY = NAV_CAM.padTop + (1 - NAV_CAM.padTop) / 2;       // zo laag staat de fietser in beeld (0,71)
+    const below = Math.atan((riderY - 0.5) * 2 * Math.tan((FOV / 2) * RAD)); // fietser onder het midden
+    const dip = (90 - NAV_CAM.pitch) * RAD - below;                 // kijkrichting onder de horizon
+    return { ahead: up / Math.tan(dip) - back, range: up / Math.sin(dip), tilt: 90 - dip / RAD };
+  }
+
+  // schuin achter de fietser; het midden van het beeld ligt een stukje vóór je, zodat je zelf lager staat
   followCamera(pos, heading) {
-    const ahead = this.range * 0.26;
-    const lat = pos.lat + (ahead * Math.cos(heading * RAD)) / 111320;
-    const lng = pos.lon + (ahead * Math.sin(heading * RAD)) / (111320 * Math.cos(pos.lat * RAD));
-    return { center: { lat, lng, altitude: pos.ele || 0 }, heading, tilt: TILT, range: this.range };
+    const c = this.navCamera(pos.lat, this.zoom);
+    const lat = pos.lat + (c.ahead * Math.cos(heading * RAD)) / 111320;
+    const lng = pos.lon + (c.ahead * Math.sin(heading * RAD)) / (111320 * Math.cos(pos.lat * RAD));
+    return { center: { lat, lng, altitude: pos.ele || 0 }, heading, tilt: c.tilt, range: c.range };
+  }
+
+  // de zoom van de gewone kaart die bij deze afstand van de 3D-camera hoort (na knijpen of scrollen)
+  zoomForRange(range) {
+    const r = this.navCamera(this.pos.lat, this.zoom).range;
+    return clamp(this.zoom + Math.log2(r / range), NAV_CAM.minZoom, NAV_CAM.maxZoom);
   }
 
   setCamera(c) {
@@ -332,11 +355,11 @@ export class EarthMap {
     if (!this.map) return;
     if (this.overview) this.setFollow(false);
     if (this.follow) {
-      this.range = clamp(this.range * 2 ** -dz, MIN_RANGE, MAX_RANGE);
+      this.zoom = clamp(this.zoom + dz, NAV_CAM.minZoom, NAV_CAM.maxZoom); // net als op de gewone kaart
     } else {
       const max = this.overview ? 3e6 : MAX_RANGE * 4;
       this.fly({ center: this.map.center, heading: this.map.heading, tilt: this.map.tilt,
-        range: clamp((Number(this.map.range) || this.range) * 2 ** -dz, MIN_RANGE, max) }, 250);
+        range: clamp((Number(this.map.range) || 1000) * 2 ** -dz, MIN_RANGE, max) }, 250);
     }
   }
 
@@ -355,7 +378,8 @@ export class EarthMap {
     if (this.syncRange) {
       // na knijpen of scrollen: die afstand aanhouden bij het volgen
       this.syncRange = false;
-      if (!this.overview) this.range = clamp(Number(this.map.range) || this.range, MIN_RANGE, MAX_RANGE);
+      const r = Number(this.map.range);
+      if (!this.overview && r > 0) this.zoom = this.zoomForRange(r);
     }
     if (this.overview) {
       if (this.fitPending) {
