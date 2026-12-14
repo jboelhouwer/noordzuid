@@ -165,7 +165,7 @@ export class ModernMap {
       id: 'poi', type: 'circle', source: 'poi', minzoom: 9,
       layout: { visibility: this.poiVisible() ? 'visible' : 'none' },
       paint: {
-        // rare plekken en gekke feitjes paars gevuld, gewone bezienswaardigheden wit met een paarse rand
+        // rare plekken en leuke feitjes paars gevuld, gewone bezienswaardigheden wit met een paarse rand
         'circle-color': ['match', ['get', 'k'], 'sight', '#ffffff', '#5b3df5'],
         'circle-stroke-color': ['match', ['get', 'k'], 'sight', '#5b3df5', '#ffffff'],
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 13, 4, 17, 7],

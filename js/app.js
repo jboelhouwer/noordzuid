@@ -559,7 +559,7 @@ window.addEventListener('pagehide', () => route && persist());
 // ---------------- scherm bijwerken ----------------
 
 let statCount = 0;
-// ---------------- rare plekken, gekke feitjes en bezienswaardigheden ----------------
+// ---------------- rare plekken, leuke feitjes en bezienswaardigheden ----------------
 
 async function enablePois() {
   try {
@@ -596,7 +596,7 @@ function updatePois() {
   if (S.poiQueue.length && free) showPoi(S.poiQueue.shift());
 }
 
-const POI_LABEL = { odd: 'Rare plek', fact: 'Gek feitje', sight: 'Bezienswaardigheid', country: 'Even over de grens' };
+const POI_LABEL = { odd: 'Rare plek', fact: 'Leuk feitje', sight: 'Bezienswaardigheid', country: 'Even over de grens' };
 
 function poiKicker(it, manual) {
   const label = POI_LABEL[it.kind] || 'Onderweg';
@@ -680,14 +680,9 @@ function updateStats() {
   updateWorkoutUI();
   updateRouteProgress();
   if (S.view === 'old' && old) placeOldCyclist();
-  // tijdens een workout staat de workoutgrafiek op de plek van het hoogteprofiel; daarna komt het profiel terug
-  const showWo = !!S.workout && !S.workoutDone;
-  if ($('wo-profile').hidden === showWo) {
-    $('wo-profile').hidden = !showWo;
-    $('profile').hidden = showWo;
-  }
-  if (showWo) woChart.draw(S.workout, S.wT, settings.ftp);
-  else if (statCount % 2 === 0) profile.draw(S.dist);
+  // het hoogteprofiel staat altijd onderin; de intervallen van de workout staan in het workoutkaartje
+  if (S.workout) woChart.draw(S.workout, S.workoutDone ? S.workout.duration : S.wT, settings.ftp);
+  if (statCount % 2 === 0) profile.draw(S.dist);
 }
 
 // Voortgangsbalk over de hele route; een streepje markeert elk tussenpunt (het Middelpunt van Nederland).
@@ -1064,7 +1059,7 @@ function setupUI() {
         li.innerHTML = `<div><b>${esc(it.name)}</b><small>${esc(it.date)}${it.duration ? ' · ' + fmtTime(it.duration) : ''}</small></div>`;
         const b = document.createElement('button');
         b.className = 'btn primary';
-        b.textContent = 'Laden';
+        b.textContent = 'Selecteer';
         b.addEventListener('click', async () => {
           b.disabled = true;
           try { loadWorkout(await intervalsWorkout(settings.intervalsKey, settings.intervalsAthlete, it.id)); }

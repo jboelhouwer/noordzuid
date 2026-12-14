@@ -1,4 +1,4 @@
-// Rare plekken, gekke feitjes en bezienswaardigheden langs de route.
+// Rare plekken, leuke feitjes en bezienswaardigheden langs de route.
 // data/poi.json (gemaakt met tools/build_poi.py) zegt wát er waar langs de route ligt, en bij een feitje
 // in welke zin van het Wikipedia-artikel het staat. De tekst en foto haalt de app pas onderweg op bij
 // Wikipedia; daarvoor gaat alleen de artikelnaam mee.
