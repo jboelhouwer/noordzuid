@@ -14,6 +14,7 @@ const FOV = 35;          // standaard beeldhoek van de 3D-kaart, verticaal in gr
 const ML_CAM = 1.5;      // de gewone kaart (MapLibre) zet de camera op 1,5 × de schermhoogte van het midden
 const EARTH = 40075016.686; // omtrek van de aarde in meters
 const MIN_RANGE = 70, MAX_RANGE = 8000;
+const LINE_W = 8;        // dikte van de routelijn in beeldpunten
 const DONE_STEP = 200;   // zelfde opbouw van de paarse lijn als op de gewone kaart: lang stuk + kort staartje
 
 let loading = null;      // de Google-bibliotheek laadt maar één keer per pagina
@@ -114,19 +115,20 @@ export class EarthMap {
     });
     map.addEventListener('gmp-error', () => this.fail('De 3D-kaart van Google start niet. Controleer je sleutel in de instellingen.'));
     map.addEventListener('gmp-steadychange', e => { if (e.isSteady) this.msg.hidden = true; });
-    // stipjes pas als je ingezoomd bent, net als op de gewone kaart
-    map.addEventListener('gmp-rangechange', () => this.showPois(this.poiOn));
+    // stipjes pas als je ingezoomd bent, net als op de gewone kaart; van ver weg een vloeiende routelijn
+    map.addEventListener('gmp-rangechange', () => { this.showPois(this.poiOn); this.syncLod(); });
     setTimeout(() => { this.msg.hidden = true; }, 15000);
     this.map = map;
     this.el.append(map);
 
-    // de route vooruit wit met een donkere rand (een donkere lijn valt weg op de luchtfoto's),
-    // het gereden stuk dik en paars, zoals op de gewone kaart
-    const line = (o) => new lib.Polyline3DElement({ altitudeMode: 'CLAMP_TO_GROUND', drawsOccludedSegments: true, ...o });
-    this.rest = line({ strokeColor: '#ffffff', strokeWidth: 7, outerColor: 'rgba(18,18,18,0.85)', outerWidth: 0.3, zIndex: 1 });
-    this.done = line({ strokeColor: '#5b3df5', strokeWidth: 9, outerColor: '#ffffff', outerWidth: 0.25, zIndex: 2 });
-    this.tail = line({ strokeColor: '#5b3df5', strokeWidth: 9, outerColor: '#ffffff', outerWidth: 0.25, zIndex: 3 });
+    // als een voortgangsbalk: de route vooruit wit, het gereden stuk paars erover, even dik.
+    // Zonder rand: die gaf bij elke knik in de lijn een donker hoekje.
+    const line = (o) => new lib.Polyline3DElement({ altitudeMode: 'CLAMP_TO_GROUND', drawsOccludedSegments: true, strokeWidth: LINE_W, ...o });
+    this.rest = line({ strokeColor: '#ffffff', zIndex: 1 });
+    this.done = line({ strokeColor: '#5b3df5', zIndex: 2 });
+    this.tail = line({ strokeColor: '#5b3df5', zIndex: 3 });
     map.append(this.rest, this.done, this.tail);
+    this.lod = this.lodFor(map.range);
 
     const Html = lib.MarkerElement; // marker met eigen HTML; in oudere versies van de bibliotheek ontbreekt hij
     for (const wp of this.route.waypoints) {
@@ -238,7 +240,7 @@ export class EarthMap {
     }
   }
 
-  // het gereden stuk paars, de rest donker
+  // het gereden stuk paars, de rest wit
   setDone(dist) {
     if (!this.rest) return;
     const base = Math.max(0, Math.floor(dist / DONE_STEP) * DONE_STEP);
@@ -261,7 +263,29 @@ export class EarthMap {
     if (!line.isConnected) this.map.append(line);
   }
 
+  // Van ver weg is de echte route (duizenden GPS-punten) vol kleine zigzagjes, die als rare hoekjes in de
+  // lijn te zien zijn. Dan tekenen we een vereenvoudigde lijn met afgeronde bochten, ongeveer anderhalf
+  // beeldpunt nauwkeurig: je ziet geen verschil met de route, alleen dat hij vloeiend is.
+  lodFor(range) {
+    const tol = (Number(range) || 0) * 0.001; // meters per anderhalf beeldpunt, ongeveer
+    if (tol < 20) return null;                // dichtbij: de echte route
+    const step = 2 ** Math.round(Math.log2(tol));
+    if (!this.lods) this.lods = new Map();
+    if (!this.lods.has(step)) this.lods.set(step, smoothRoute(this.route, step));
+    return this.lods.get(step);
+  }
+
+  syncLod() {
+    if (!this.rest) return;
+    const lod = this.lodFor(this.map.range);
+    if (lod === this.lod) return;
+    this.lod = lod;
+    this.base = -1; // lijnen opnieuw opbouwen
+    if (this.lastDist != null) this.setDone(this.lastDist);
+  }
+
   between(a, b) {
+    if (this.lod) return slicePts(this.lod, a, Math.max(a, b));
     const pa = this.route.at(a), pb = this.route.at(Math.max(a, b));
     return [this.latLng(pa), ...this.ll.slice(pa.i + 1, pb.i + 1), this.latLng(pb)];
   }
@@ -398,6 +422,57 @@ export class EarthMap {
     }
     this.setCamera(cam);
   }
+}
+
+// Vereenvoudigen (Douglas-Peucker, tot op tol meter) en dan twee keer de hoeken afsnijden (Chaikin),
+// zodat elke knik een bocht wordt. Elk punt houdt zijn afstand langs de route, voor het gereden stuk.
+function smoothRoute(route, tol) {
+  const n = route.n;
+  const kx = 111320 * Math.cos(route.lat[n >> 1] * RAD), ky = 111320;
+  const keep = new Uint8Array(n);
+  keep[0] = keep[n - 1] = 1;
+  const stack = [[0, n - 1]];
+  while (stack.length) {
+    const [i0, i1] = stack.pop();
+    const x0 = route.lon[i0] * kx, y0 = route.lat[i0] * ky;
+    const dx = route.lon[i1] * kx - x0, dy = route.lat[i1] * ky - y0, l2 = dx * dx + dy * dy;
+    let worst = -1, wi = -1;
+    for (let i = i0 + 1; i < i1; i++) {
+      const px = route.lon[i] * kx - x0, py = route.lat[i] * ky - y0;
+      const t = l2 ? clamp((px * dx + py * dy) / l2, 0, 1) : 0;
+      const ex = px - t * dx, ey = py - t * dy, e = ex * ex + ey * ey;
+      if (e > worst) { worst = e; wi = i; }
+    }
+    if (wi > 0 && worst > tol * tol) { keep[wi] = 1; stack.push([i0, wi], [wi, i1]); }
+  }
+  let pts = [];
+  for (let i = 0; i < n; i++) if (keep[i]) pts.push([route.lat[i], route.lon[i], route.dist[i]]);
+  const mix = (p, q, f) => [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f, p[2] + (q[2] - p[2]) * f];
+  for (let k = 0; k < 2; k++) {
+    const out = [pts[0]];
+    for (let i = 0; i < pts.length - 1; i++) out.push(mix(pts[i], pts[i + 1], 0.25), mix(pts[i], pts[i + 1], 0.75));
+    out.push(pts[pts.length - 1]);
+    pts = out;
+  }
+  return { d: Float64Array.from(pts, p => p[2]), ll: pts.map(p => ({ lat: p[0], lng: p[1] })) };
+}
+
+// het stuk van de vereenvoudigde route tussen afstand a en b
+function slicePts(lod, a, b) {
+  const { d, ll } = lod, n = d.length;
+  const first = x => { // eerste punt op of na afstand x
+    let lo = 0, hi = n - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (d[m] < x) lo = m + 1; else hi = m; }
+    return lo;
+  };
+  const pt = (x, i) => {
+    if (i <= 0) return ll[0];
+    const f = clamp((x - d[i - 1]) / ((d[i] - d[i - 1]) || 1), 0, 1);
+    const p = ll[i - 1], q = ll[i];
+    return { lat: p.lat + (q.lat - p.lat) * f, lng: p.lng + (q.lng - p.lng) * f };
+  };
+  const ia = first(a), ib = first(b);
+  return [pt(a, ia), ...ll.slice(ia, ib), pt(b, ib)];
 }
 
 function boundsOf(coords) {
