@@ -880,6 +880,32 @@ function closeModal() { $('modal').classList.add('hidden'); }
 
 // ---------------- menu ----------------
 
+// Volledig scherm via de pagina zelf: dan verdwijnt ook de titelbalk van een geïnstalleerde app.
+function setupFullscreen() {
+  const b = $('btn-full');
+  // op de telefoon opent de geïnstalleerde app al schermvullend
+  const already = matchMedia('(display-mode: fullscreen) and (pointer: coarse)').matches;
+  if (!document.fullscreenEnabled || already) return;
+  b.hidden = false;
+  const sync = () => {
+    const on = !!document.fullscreenElement, label = on ? 'Volledig scherm sluiten' : 'Volledig scherm';
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-label', label);
+    b.title = label;
+  };
+  b.addEventListener('click', async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    } catch (e) {
+      console.warn('Volledig scherm mislukt', e);
+      toast('Volledig scherm lukt niet in deze browser');
+    }
+  });
+  document.addEventListener('fullscreenchange', sync);
+  sync();
+}
+
 function openSheet() {
   updateControls();
   fillSettings();
@@ -1069,6 +1095,7 @@ function setupUI() {
   $('btn-pause').addEventListener('click', () => { togglePause(); closeSheet(); });
   $('btn-stop').addEventListener('click', () => { closeSheet(); stopRide(); });
   $('btn-menu').addEventListener('click', openSheet);
+  setupFullscreen();
   $('sheet-close').addEventListener('click', closeSheet);
   $('sheet').addEventListener('click', e => { if (e.target === $('sheet')) closeSheet(); });
 
