@@ -196,7 +196,7 @@ function drawText(c, route, info) {
   text(c, new Date(info.date).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long', year: 'numeric' }), LEFT, 292, 32, 400, MUTED);
 
   const total = route.total, done = info.endDist >= total - 1;
-  text(c, done ? 'Totaal' : 'Totaal tot nu toe', LEFT, 440, 34, 500, TODAY, 'left', -0.01);
+  text(c, 'Totaal', LEFT, 440, 34, 500, TODAY, 'left', -0.01);
   const w = text(c, nf(info.endDist / 1000, 1), LEFT - 3, 530, 84, 500, INK, 'left', -0.045);
   text(c, 'km', LEFT + w + 6, 530, 42, 500, INK, 'left', -0.03);
   if (done) text(c, 'Aangekomen bij het Drielandenpunt!', LEFT, 584, 30, 400, INK);
