@@ -11,6 +11,31 @@ const HR_MEASUREMENT = 0x2a37;
 
 export const bluetoothAvailable = () => !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
 
+// Het browservenster in de Claude-app (en andere Electron-apps) heeft wel Bluetooth, maar geen venster om
+// een apparaat te kiezen: de aanvraag wordt daar na een paar seconden stil geannuleerd.
+export const noChooser = () => /\b(Electron|Claude)\//.test(navigator.userAgent);
+
+// Brave heeft Web Bluetooth standaard uitgezet, achter een schakelaar
+export const isBrave = () => !!navigator.brave;
+export const BRAVE_TEXT = 'Brave heeft Bluetooth voor websites standaard uitgezet. Typ brave://flags in de adresbalk, zoek "Web Bluetooth API", zet die op Enabled en start Brave opnieuw. Of open de app in Chrome.';
+
+// Waarom verbinden niet lukte, in gewone taal. Chrome geeft NotFoundError niet alleen als je zelf annuleert,
+// maar ook als Bluetooth uit staat of als Chrome niet naar apparaten mag zoeken; de tekst van de fout maakt het verschil.
+// what: 'je trainer' of 'je hartslagband'; tip: wat je dan kunt proberen
+export async function connectProblem(e, what, tip) {
+  const msg = String((e && e.message) || e || '');
+  if (/permission to scan/i.test(msg)) {
+    return 'Chrome mag niet naar apparaten in de buurt zoeken. Geef Chrome die toestemming in de instellingen van je telefoon of Mac en probeer het opnieuw.';
+  }
+  if (/disabled/i.test(msg)) return isBrave() ? BRAVE_TEXT : 'Bluetooth voor websites staat uit in deze browser. Zet het aan bij de site-instellingen van Chrome.';
+  const on = navigator.bluetooth.getAvailability ? await navigator.bluetooth.getAvailability().catch(() => true) : true;
+  if (!on || /adapter not available/i.test(msg)) {
+    return 'Bluetooth staat uit. Zet het aan en probeer het opnieuw. Staat het al aan? Geef Chrome dan toestemming voor Bluetooth in de instellingen van je telefoon of Mac.';
+  }
+  if (e && e.name === 'NotFoundError') return `Geen apparaat gekozen. Staat ${what} niet in de lijst? ${tip}`;
+  return `Verbinden met ${what} mislukt (${msg.replace(/\.$/, '')}). ${tip}`;
+}
+
 // Web Bluetooth staat maar één GATT-actie tegelijk toe: alles in een rij.
 class Queue {
   constructor() { this.p = Promise.resolve(); }
@@ -29,6 +54,7 @@ class BleDevice extends EventTarget {
     this.wanted = false;
     this.queue = new Queue();
     this.status = 'Niet verbonden';
+    this.onGone = () => this.onDisconnect(); // steeds dezelfde functie, dus na opnieuw kiezen niet dubbel
   }
 
   get name() { return this.device ? this.device.name || 'Onbekend' : ''; }
@@ -39,8 +65,9 @@ class BleDevice extends EventTarget {
   }
 
   async connect() {
+    this.setStatus('Kies je apparaat in het venstertje…');
     this.device = await navigator.bluetooth.requestDevice(this.requestOptions());
-    this.device.addEventListener('gattserverdisconnected', () => this.onDisconnect());
+    this.device.addEventListener('gattserverdisconnected', this.onGone);
     this.wanted = true;
     await this.open();
   }

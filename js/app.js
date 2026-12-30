@@ -2,7 +2,7 @@
 
 import { Route } from './route.js';
 import { speedStep, physParams } from './physics.js';
-import { Trainer, HeartRateMonitor, bluetoothAvailable } from './ble.js';
+import { Trainer, HeartRateMonitor, bluetoothAvailable, noChooser, isBrave, BRAVE_TEXT, connectProblem } from './ble.js';
 import { parseWorkoutFile, intervalsPlanned, intervalsWorkout } from './workout.js';
 import { buildFit } from './fit.js';
 import { ModernMap, OldMap, OLD_YEARS, yearLabel } from './maps.js';
@@ -11,6 +11,7 @@ import { WorkoutChart } from './wochart.js';
 import { Wind, windGrade } from './wind.js';
 import { Pois, shortName } from './poi.js';
 import { EarthMap } from './earth.js';
+import { drawCard } from './card.js';
 import * as store from './storage.js';
 
 const $ = id => document.getElementById(id);
@@ -471,8 +472,9 @@ function checkUnfinishedRide() {
     ]);
 }
 
-function showSummary(ride, finished) {
-  const title = finished ? '🏁 Je bent bij het Drielandenpunt!' : 'Rit opgeslagen';
+// again: later nog eens bekeken vanuit de lijst met ritten
+function showSummary(ride, finished, again = false) {
+  const title = again ? `Rit van ${fmtDate(ride.date)}` : finished ? '🏁 Je bent bij het Drielandenpunt!' : 'Rit opgeslagen';
   const togo = (route.total - ride.endDist) / 1000;
   const body = `
     ${finished ? '<p>Gefeliciteerd! Je hebt Nederland van noord naar zuid doorkruist. 🇳🇱</p>' : ''}
@@ -484,11 +486,87 @@ function showSummary(ride, finished) {
       <div><small>Hoogtemeters</small><b>${nf0.format(ride.ascent)} m</b></div>
       <div><small>Nog te gaan</small><b>${nf1.format(togo)} km</b></div>
     </div>
-    <p class="muted small">Download het FIT-bestand en upload het op strava.com via Uploaden → Bestand. De rit verschijnt daar als virtuele rit met je route op de kaart.</p>`;
+    <div class="card-row">
+      <a id="card-link" class="card-thumb" target="_blank" rel="noopener" aria-label="Plaatje groot bekijken"><span class="muted small">Plaatje maken…</span></a>
+      <div>
+        <small class="muted">Titel en foto voor Strava</small>
+        <b id="card-title">${esc(rideName(ride)).replace('km ', 'km&nbsp;').replace(' → ', '&nbsp;→&nbsp;')}</b>
+        <div class="row wrap">
+          <button class="btn" id="card-copy">Titel kopiëren</button>
+          <button class="btn" id="card-save" disabled>Plaatje opslaan</button>
+          <button class="btn hidden" id="card-share">Delen</button>
+        </div>
+      </div>
+    </div>
+    ${ride.samples ? '<p class="muted small">Download het FIT-bestand en upload het op strava.com via Uploaden → Bestand. Zet daarna bij je rit de titel en het plaatje erbij.</p>'
+    : '<p class="muted small">Van deze rit is geen FIT-bestand meer: de app bewaart dat alleen van je laatste drie ritten.</p>'}`;
   const actions = [{ label: 'Sluiten', onClick: closeModal }];
-  if (settings.intervalsKey) actions.unshift({ label: 'Naar Intervals.icu', onClick: () => uploadIntervals(ride) });
-  actions.push({ label: 'FIT downloaden', cls: 'primary', onClick: () => downloadFit(ride) });
+  if (ride.samples) {
+    if (settings.intervalsKey) actions.unshift({ label: 'Naar Intervals.icu', onClick: () => uploadIntervals(ride) });
+    actions.push({ label: 'FIT downloaden', cls: 'primary', onClick: () => downloadFit(ride) });
+  }
   showModal(title, body, actions);
+  fillCard(ride);
+}
+
+// ---------------- voortgangsplaatje ----------------
+
+// De hoeveelste etappe is dit? Tellen vanaf de laatste rit die bij km 0 begon, zodat proefritten van
+// vóór een nieuwe start niet meetellen.
+function stageNr(ride) {
+  let n = 0;
+  for (const r of store.getRides()) { // nieuwste eerst
+    if (r.date > ride.date) continue;
+    n++;
+    if (r.startDist < 1) break;
+  }
+  return Math.max(1, n);
+}
+
+let cardUrl = null;
+async function fillCard(ride) {
+  const link = $('card-link'), title = rideName(ride);
+  $('card-copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(title);
+      toast('Titel gekopieerd');
+    } catch {
+      getSelection().selectAllChildren($('card-title')); // dan kun je hem zelf kopiëren
+      toast('Kopiëren mag niet van de browser. De titel is nu geselecteerd.');
+    }
+  });
+  let blob;
+  try {
+    blob = await drawCard(route, { ...ride, stage: stageNr(ride), time: fmtTime(ride.time) });
+  } catch (e) {
+    console.warn('Plaatje maken mislukt', e);
+    if (link.isConnected) link.firstElementChild.textContent = 'Plaatje maken is niet gelukt';
+    return;
+  }
+  if (!link.isConnected) return; // venster is intussen dicht of van een andere rit
+  if (cardUrl) URL.revokeObjectURL(cardUrl);
+  cardUrl = URL.createObjectURL(blob);
+  const file = new File([blob], rideFileName(ride).replace(/\.fit$/, '.png'), { type: 'image/png' });
+  const img = new Image();
+  img.src = cardUrl;
+  img.alt = `Voortgang na deze rit: ${nf1.format(ride.endDist / 1000)} van ${nf1.format(route.total / 1000)} km`;
+  link.replaceChildren(img);
+  link.href = cardUrl;
+  $('card-save').disabled = false;
+  $('card-save').addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.href = cardUrl;
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    $('card-share').classList.remove('hidden');
+    $('card-share').addEventListener('click', () => navigator.share({ files: [file], title }).catch(e => {
+      if (e.name !== 'AbortError') toast('Delen lukt hier niet. Sla het plaatje op.');
+    }));
+  }
 }
 
 function rideFitBytes(ride) {
@@ -503,7 +581,7 @@ function rideFileName(ride) {
 }
 
 function rideName(ride) {
-  return `Noord–Zuid indoor: km ${nf1.format(ride.startDist / 1000)} → ${nf1.format(ride.endDist / 1000)}`;
+  return `Noord–Zuid etappe ${stageNr(ride)}: km ${nf1.format(ride.startDist / 1000)} → ${nf1.format(ride.endDist / 1000)}`;
 }
 
 function downloadFit(ride) {
@@ -877,6 +955,11 @@ function renderRides() {
       <small>km ${nf1.format(r.startDist / 1000)} → ${nf1.format(r.endDist / 1000)} · ${fmtTime(r.time)} · ${nf0.format(r.avgP)} W${r.workout ? ' · ' + esc(r.workout) : ''}</small></div>`;
     const wrap = document.createElement('div');
     wrap.className = 'row';
+    const view = document.createElement('button');
+    view.className = 'btn';
+    view.textContent = 'Bekijk';
+    view.addEventListener('click', () => showSummary(r, r.endDist >= route.total - 1, true));
+    wrap.appendChild(view);
     if (r.samples) {
       const b = document.createElement('button');
       b.className = 'btn';
@@ -925,16 +1008,29 @@ function setDeviceStatus(dev, textId, btnId) {
   $(btnId).textContent = dev.connected || dev.wanted ? 'Ontkoppelen' : 'Verbinden';
 }
 
+// wat je kunt proberen als het apparaat niet in de lijst staat of niet wil verbinden
+const CONNECT_TIP = {
+  trainer: 'Trap even rond zodat hij wakker wordt, en sluit de Wahoo-app en je ELEMNT: de trainer kan daar nog aan vastzitten.',
+  hr: 'Doe hem om en maak de elektroden vochtig, want anders staat hij uit. Sluit ook andere apps die de band gebruiken.',
+};
+
+function showConnectHelp(text) {
+  $('bt-help').textContent = text;
+  $('bt-help').classList.toggle('hidden', !text);
+}
+
 async function connectDevice(dev) {
+  showConnectHelp('');
   if (dev.connected || dev.wanted) { dev.disconnect(); return; }
   try {
     await dev.connect();
   } catch (e) {
-    if (e && e.name === 'NotFoundError') return; // gebruiker annuleerde
-    console.error(e);
+    console.warn('Verbinden mislukt', e);
     dev.wanted = false;
     dev.setStatus('Niet verbonden');
-    toast('Verbinden mislukt: ' + (e.message || e));
+    // altijd zeggen wat er is: ook bij NotFoundError hoeft het niet te zijn dat je zelf annuleerde
+    showConnectHelp(await (dev === hrm ? connectProblem(e, 'je hartslagband', CONNECT_TIP.hr) : connectProblem(e, 'je trainer', CONNECT_TIP.trainer)));
+    if (!e || e.name !== 'NotFoundError') toast('Verbinden mislukt');
   }
 }
 
@@ -977,7 +1073,10 @@ function setupUI() {
   $('sheet').addEventListener('click', e => { if (e.target === $('sheet')) closeSheet(); });
 
   // bluetooth
-  if (!bluetoothAvailable()) {
+  if (!bluetoothAvailable() || noChooser()) {
+    if (!window.isSecureContext) $('bt-warning').textContent = 'Bluetooth werkt alleen via een beveiligd adres (https). Open de app via je GitHub Pages-link.';
+    else if (noChooser()) $('bt-warning').textContent = 'In dit venster kun je geen Bluetooth-apparaat kiezen. Open de app in Chrome op je Pixel of Mac om je trainer en hartslagband te verbinden.';
+    else if (isBrave()) $('bt-warning').textContent = BRAVE_TEXT;
     $('bt-warning').classList.remove('hidden');
     $('btn-trainer').disabled = true;
     $('btn-hr').disabled = true;

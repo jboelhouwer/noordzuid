@@ -250,6 +250,14 @@ label.inline input { width: 110px; }
 .summary small { display: block; color: var(--muted); font-size: 13px; }
 .summary b { font-size: 20px; font-weight: 500; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 
+/* titel en voortgangsplaatje voor Strava */
+.card-row { display: grid; grid-template-columns: 124px 1fr; gap: 14px; align-items: start; border-top: 1px solid var(--line); padding-top: 14px; margin: 14px 0 12px; }
+.card-row small { display: block; font-size: 13px; }
+.card-row b { display: block; margin: 3px 0 10px; font-size: 16px; font-weight: 500; line-height: 1.3; }
+.card-row .btn { flex: 0 0 auto; padding: 8px 14px; font-size: 13px; }
+.card-thumb { display: grid; place-items: center; aspect-ratio: 4 / 5; border-radius: 12px; overflow: hidden; background: var(--soft); text-align: center; text-decoration: none; }
+.card-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
 #toast { position: fixed; left: 50%; top: calc(72px + env(safe-area-inset-top)); transform: translate(-50%, -16px); opacity: 0;
   background: var(--dark); color: #fff; padding: 12px 18px; border-radius: 999px; font-weight: 500; font-size: 14px; z-index: 200;
   transition: opacity .3s, transform .3s; pointer-events: none; text-align: center; max-width: 90vw; box-shadow: var(--shadow); }

@@ -449,7 +449,7 @@ export class EarthMap {
 
 // Vereenvoudigen (Douglas-Peucker, tot op tol meter) en dan twee keer de hoeken afsnijden (Chaikin),
 // zodat elke knik een bocht wordt. Elk punt houdt zijn afstand langs de route, voor het gereden stuk.
-function smoothRoute(route, tol) {
+export function smoothRoute(route, tol) {
   const n = route.n;
   const kx = 111320 * Math.cos(route.lat[n >> 1] * RAD), ky = 111320;
   const keep = new Uint8Array(n);
