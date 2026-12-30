@@ -85,7 +85,9 @@ const fitTime = unixSec => Math.round(unixSec - FIT_EPOCH);
 const semi = deg => Math.round(deg * (2 ** 31 / 180));
 
 // samples: [{t (unix s), lat, lon, ele, d (m), v (m/s), p, hr, cad}]
-export function buildFit(samples) {
+// map: ook je plek op de route opslaan. Strava tekent daar een kaart van, alsof je er echt gereden hebt;
+// zonder plekken blijft het een virtuele rit met alle cijfers, maar zonder kaart.
+export function buildFit(samples, { map = false } = {}) {
   if (!samples.length) throw new Error('Geen ritgegevens om op te slaan');
   const w = new Writer();
   const first = samples[0], last = samples[samples.length - 1];
@@ -100,13 +102,13 @@ export function buildFit(samples) {
   w.data(1, [start, 0, 0]);
 
   // records
-  w.define(2, 20, [[253, T.uint32], [0, T.sint32], [1, T.sint32], [2, T.uint16], [3, T.uint8],
+  w.define(2, 20, [[253, T.uint32], ...(map ? [[0, T.sint32], [1, T.sint32]] : []), [2, T.uint16], [3, T.uint8],
     [4, T.uint8], [5, T.uint32], [6, T.uint16], [7, T.uint16]]);
   let sumP = 0, maxP = 0, sumHr = 0, nHr = 0, maxHr = 0, sumCad = 0, nCad = 0, maxV = 0, ascent = 0;
   let prevEle = null;
   for (const s of samples) {
     w.data(2, [
-      fitTime(s.t), semi(s.lat), semi(s.lon), (s.ele + 500) * 5,
+      fitTime(s.t), ...(map ? [semi(s.lat), semi(s.lon)] : []), (s.ele + 500) * 5,
       s.hr > 0 ? s.hr : null, s.cad != null ? Math.min(254, s.cad) : null,
       s.d * 100, s.v * 1000, Math.max(0, s.p),
     ]);

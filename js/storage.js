@@ -9,6 +9,7 @@ export const DEFAULT_SETTINGS = {
   difficulty: 100, // % van de echte helling op de trainer
   wind: 100,       // % van de live wind (0 = uit)
   poi: true,       // bezienswaardigheden en weetjes onderweg
+  fitMap: false,   // je plek op de route in het FIT-bestand, zodat Strava er een kaart van tekent
   cda: 0.36,
   crr: 0.005,
   intervalsKey: '',

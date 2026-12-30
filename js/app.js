@@ -571,7 +571,7 @@ async function fillCard(ride) {
 
 function rideFitBytes(ride) {
   const samples = ride.samples.map(s => ({ t: s[0], lat: s[1], lon: s[2], ele: s[3], d: s[4], v: s[5], p: s[6], hr: s[7], cad: s[8] }));
-  return buildFit(samples);
+  return buildFit(samples, { map: !!settings.fitMap });
 }
 
 function rideFileName(ride) {
@@ -922,6 +922,7 @@ function fillSettings() {
   $('set-ftp').value = settings.ftp;
   $('set-diff').value = settings.difficulty;
   $('set-poi').checked = !!settings.poi;
+  $('set-fitmap').checked = !!settings.fitMap;
   $('set-wind').value = String(settings.wind);
   $('set-cda').value = settings.cda.toFixed(2);
   $('set-crr').value = String(settings.crr);
@@ -1140,6 +1141,10 @@ function setupUI() {
     if (!settings.poi) hidePoi();
   });
   // namen in 3D aan/uit: ook meteen
+  $('set-fitmap').addEventListener('change', e => {
+    settings.fitMap = e.target.checked;
+    store.setSettings(settings);
+  });
   $('set-labels3d').addEventListener('change', e => {
     settings.labels3d = e.target.checked;
     store.setSettings(settings);
