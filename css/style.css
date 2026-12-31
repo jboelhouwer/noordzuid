@@ -197,6 +197,11 @@ button, input, select { font: inherit; color: inherit; }
   #top-stack { right: auto; width: min(460px, calc(100% - 28px)); }
 }
 
+/* genoeg ruimte links van Nu/Toen: de kaartjes op dezelfde hoogte als de bovenbalk */
+@media (min-width: 1110px) and (min-height: 480px) {
+  #top-stack { top: calc(14px + env(safe-area-inset-top)); }
+}
+
 @media (max-width: 360px) {
   #panel { padding-left: 16px; padding-right: 16px; }
   .seg button { padding: 9px 11px; font-size: 13px; }
